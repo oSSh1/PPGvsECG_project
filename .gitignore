@@ -2,6 +2,10 @@
 # Записи (polar/data), окружение Python, черновики и всё остальное остаются только на своём компьютере.
 /*
 !/.gitignore
+# окружение Python (uv): описание и точные версии — в репозиторий, сама папка .venv — нет
+!/pyproject.toml
+!/uv.lock
+!/.python-version
 !/papers/
 !/polar/
 /polar/*
