@@ -6,7 +6,7 @@
 !/polar/
 /polar/*
 !/polar/VerityLogger/
-/polar/VerityLogger/README.md
+/polar/VerityLogger/README_full.md
 
 # внутри приложения: сборки, личные настройки Xcode, кэш Python, журналы
 polar/VerityLogger/build/
