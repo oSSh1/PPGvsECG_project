@@ -1,0 +1,371 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		09368ED9AD4906B93613978D /* Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C6EF6E02EB7B3D3C2ED1D47 /* Diagnostics.swift */; };
+		13236A5257485A4AC4F871CF /* DeviceLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC8DD41568240FEED5632F5 /* DeviceLink.swift */; };
+		34D2B6F7DB20711769F0861A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EFAD57274EA1FD0FA8939FC9 /* Assets.xcassets */; };
+		4905C5B9997533C578987B38 /* Storage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69D4F067A16C51A710D7C3C /* Storage.swift */; };
+		6FF2D6F2A739F06D82541539 /* Waveform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B18F7F7F2C4A35014B17E5D /* Waveform.swift */; };
+		7724B6AF84B9504660890E7F /* VerityLoggerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58CC7FCBB12BDE675D3FA493 /* VerityLoggerApp.swift */; };
+		7C82125294F857D59ADC6ED9 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E3EB25DD157966F98C643D1 /* ContentView.swift */; };
+		806EB8D883774A1CC7CBF751 /* PolarBleSdk in Frameworks */ = {isa = PBXBuildFile; productRef = BD335843AFBFD15DC21DA604 /* PolarBleSdk */; };
+		C491B39D238B17557AA05F0F /* PolarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7AF5FC53ADE9A8D13707544 /* PolarController.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0E5172E0D4B005900938C9F1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		3B18F7F7F2C4A35014B17E5D /* Waveform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Waveform.swift; sourceTree = "<group>"; };
+		58CC7FCBB12BDE675D3FA493 /* VerityLoggerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerityLoggerApp.swift; sourceTree = "<group>"; };
+		7C6EF6E02EB7B3D3C2ED1D47 /* Diagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Diagnostics.swift; sourceTree = "<group>"; };
+		8DC8DD41568240FEED5632F5 /* DeviceLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceLink.swift; sourceTree = "<group>"; };
+		9E3EB25DD157966F98C643D1 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		E932A8176C7525440C6330BB /* VerityLogger.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = VerityLogger.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EFAD57274EA1FD0FA8939FC9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F69D4F067A16C51A710D7C3C /* Storage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage.swift; sourceTree = "<group>"; };
+		F7AF5FC53ADE9A8D13707544 /* PolarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarController.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		268B0553E81946D452E28ABC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				806EB8D883774A1CC7CBF751 /* PolarBleSdk in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		64F7F9EFB6A7217FF13D6052 = {
+			isa = PBXGroup;
+			children = (
+				7658FEC411E990F44212D0AA /* VerityLogger */,
+				742D1CB0AC49B3E412338C8F /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		742D1CB0AC49B3E412338C8F /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E932A8176C7525440C6330BB /* VerityLogger.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		7658FEC411E990F44212D0AA /* VerityLogger */ = {
+			isa = PBXGroup;
+			children = (
+				EFAD57274EA1FD0FA8939FC9 /* Assets.xcassets */,
+				9E3EB25DD157966F98C643D1 /* ContentView.swift */,
+				8DC8DD41568240FEED5632F5 /* DeviceLink.swift */,
+				7C6EF6E02EB7B3D3C2ED1D47 /* Diagnostics.swift */,
+				0E5172E0D4B005900938C9F1 /* Info.plist */,
+				F7AF5FC53ADE9A8D13707544 /* PolarController.swift */,
+				F69D4F067A16C51A710D7C3C /* Storage.swift */,
+				58CC7FCBB12BDE675D3FA493 /* VerityLoggerApp.swift */,
+				3B18F7F7F2C4A35014B17E5D /* Waveform.swift */,
+			);
+			path = VerityLogger;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BE95F5F0D3D73F200F68FB0F /* VerityLogger */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7BEFCBE035B08FDAA7D5AFF0 /* Build configuration list for PBXNativeTarget "VerityLogger" */;
+			buildPhases = (
+				277113363A131BAA2AC1D894 /* Sources */,
+				1F25EB896EF9A6B21638702C /* Resources */,
+				268B0553E81946D452E28ABC /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VerityLogger;
+			packageProductDependencies = (
+				BD335843AFBFD15DC21DA604 /* PolarBleSdk */,
+			);
+			productName = VerityLogger;
+			productReference = E932A8176C7525440C6330BB /* VerityLogger.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		3421037C959B7E3B473D09CE /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					BE95F5F0D3D73F200F68FB0F = {
+						DevelopmentTeam = U68DKP8BF9;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = B8FD9169A470A87CBCCE9AF4 /* Build configuration list for PBXProject "VerityLogger" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 64F7F9EFB6A7217FF13D6052;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				6092FD48E5D9612B12CAD02A /* XCRemoteSwiftPackageReference "polar-ble-sdk" */,
+			);
+			productRefGroup = 742D1CB0AC49B3E412338C8F /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				BE95F5F0D3D73F200F68FB0F /* VerityLogger */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1F25EB896EF9A6B21638702C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				34D2B6F7DB20711769F0861A /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		277113363A131BAA2AC1D894 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7C82125294F857D59ADC6ED9 /* ContentView.swift in Sources */,
+				13236A5257485A4AC4F871CF /* DeviceLink.swift in Sources */,
+				09368ED9AD4906B93613978D /* Diagnostics.swift in Sources */,
+				C491B39D238B17557AA05F0F /* PolarController.swift in Sources */,
+				4905C5B9997533C578987B38 /* Storage.swift in Sources */,
+				7724B6AF84B9504660890E7F /* VerityLoggerApp.swift in Sources */,
+				6FF2D6F2A739F06D82541539 /* Waveform.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		52A6AB04F885906ECB644109 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		720E06FFD875D66C9686BB71 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		8803B1B090237BF19D8ED603 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
+				DEVELOPMENT_TEAM = U68DKP8BF9;
+				INFOPLIST_FILE = VerityLogger/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.osh1.veritylogger;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		C684A616C1ADFA498C022690 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
+				DEVELOPMENT_TEAM = U68DKP8BF9;
+				INFOPLIST_FILE = VerityLogger/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.osh1.veritylogger;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7BEFCBE035B08FDAA7D5AFF0 /* Build configuration list for PBXNativeTarget "VerityLogger" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C684A616C1ADFA498C022690 /* Debug */,
+				8803B1B090237BF19D8ED603 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B8FD9169A470A87CBCCE9AF4 /* Build configuration list for PBXProject "VerityLogger" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				52A6AB04F885906ECB644109 /* Debug */,
+				720E06FFD875D66C9686BB71 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		6092FD48E5D9612B12CAD02A /* XCRemoteSwiftPackageReference "polar-ble-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/polarofficial/polar-ble-sdk";
+			requirement = {
+				kind = exactVersion;
+				version = 8.4.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		BD335843AFBFD15DC21DA604 /* PolarBleSdk */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 6092FD48E5D9612B12CAD02A /* XCRemoteSwiftPackageReference "polar-ble-sdk" */;
+			productName = PolarBleSdk;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 3421037C959B7E3B473D09CE /* Project object */;
+}

@@ -1,0 +1,17 @@
+# В репозитории — только презентации (papers/) и приложение (polar/VerityLogger/).
+# Записи (polar/data), окружение Python, черновики и всё остальное остаются только на своём компьютере.
+/*
+!/.gitignore
+!/papers/
+!/polar/
+/polar/*
+!/polar/VerityLogger/
+/polar/VerityLogger/README.md
+
+# внутри приложения: сборки, личные настройки Xcode, кэш Python, журналы
+polar/VerityLogger/build/
+**/xcuserdata/
+__pycache__/
+*.pyc
+*.log
+.DS_Store

@@ -1,0 +1,42 @@
+# Описание проекта для XcodeGen. Собрать проект: `xcodegen generate` в этой папке.
+name: VerityLogger
+options:
+  bundleIdPrefix: com.osh1
+  projectFormat: xcode15_0   # открывается и в Xcode 15, и в новых версиях
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  PolarBleSdk:
+    url: https://github.com/polarofficial/polar-ble-sdk
+    exactVersion: 8.4.0
+targets:
+  VerityLogger:
+    type: application
+    platform: iOS
+    sources: [VerityLogger]
+    dependencies:
+      - package: PolarBleSdk
+    info:
+      path: VerityLogger/Info.plist
+      properties:
+        CFBundleDisplayName: Verity Logger
+        CFBundleShortVersionString: "2.1"
+        CFBundleVersion: "3"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSBluetoothAlwaysUsageDescription: "Приложение подключается к датчикам Polar Verity Sense и H10 и записывает их сырые данные."
+        # держать BLE-соединения с датчиками в фоне
+        UIBackgroundModes: [bluetooth-central]
+        # файлы записи видны в приложении «Файлы» и в Finder при подключении iPhone к Mac
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        DEVELOPMENT_TEAM: U68DKP8BF9
+        PRODUCT_BUNDLE_IDENTIFIER: com.osh1.veritylogger
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon   # иконка — VerityLogger/Assets.xcassets/AppIcon.appiconset
+        MARKETING_VERSION: "2.1"
+        CURRENT_PROJECT_VERSION: "3"
