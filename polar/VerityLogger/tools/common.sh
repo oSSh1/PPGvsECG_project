@@ -26,7 +26,8 @@ want = os.environ.get("DEVICE", "").strip().lower()
 cands, untrusted = [], []
 for d in devs:
     hw, cp, dp = d.get("hardwareProperties", {}), d.get("connectionProperties", {}), d.get("deviceProperties", {})
-    if hw.get("platform") != "iOS" or hw.get("reality") != "physical":
+    # у только что подключённого телефона devicectl ещё не заполняет reality — отбрасываем только симуляторы
+    if hw.get("platform") != "iOS" or hw.get("reality") == "virtual":
         continue
     c = {"udid": hw.get("udid", d.get("identifier", "")), "name": dp.get("name", "iPhone"),
          "wired": cp.get("transportType") == "wired", "devmode": dp.get("developerModeStatus", "unknown"),

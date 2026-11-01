@@ -1,11 +1,13 @@
-# В репозитории — только презентации (papers/) и приложение (polar/VerityLogger/).
-# Записи (polar/data), окружение Python, черновики и всё остальное остаются только на своём компьютере.
+# В репозитории — презентации (papers/), приложение (polar/VerityLogger/) и код анализа (analysis/).
+# Записи (polar/data), результаты (results/), окружение Python, черновики и всё остальное остаются только на своём компьютере.
 /*
 !/.gitignore
 # окружение Python (uv): описание и точные версии — в репозиторий, сама папка .venv — нет
 !/pyproject.toml
 !/uv.lock
 !/.python-version
+!/SETUP.md
+!/analysis/
 !/papers/
 !/polar/
 /polar/*
@@ -19,3 +21,10 @@ __pycache__/
 *.pyc
 *.log
 .DS_Store
+.ipynb_checkpoints/
+
+# записи и результаты — личные данные участников: ни из какой папки
+*.bin
+*.npz
+*.parquet
+*.edf

@@ -142,7 +142,7 @@ git switch -c ecg-detector
 
 Код лежит в `analysis/`: `common/` — общая часть, `task1/` и `task2/` — задачи. Какая папка к какому блоку схемы
 относится, описано в `analysis/README.md`, а вход, выход и условие готовности блока — в README его папки.
-Общие правила работы — в `papers/Разделение_работы.pdf`. Чужие папки и общие файлы меняйте только по договорённости.
+Какие данные модуль отдаёт и как читает чужие, определяет `analysis/DATA_CONTRACT.md`. Общие правила работы — в `papers/Разделение_работы.pdf`. Чужие папки и общие файлы меняйте только по договорённости.
 
 Создайте файл в папке своего блока: панель Explorer → **New File** → `analysis/common/ecg/detector.py`.
 
@@ -153,7 +153,7 @@ uv run python -m pytest analysis/common/ecg
 uv run ruff check analysis/common/ecg
 ```
 Первая команда запускает файл (путь через точки, без `.py`), вторая — тесты из файлов `test_*.py`, третья
-проверяет стиль. Код другого блока импортируйте от корня: `from analysis.common.sync.clock import to_common_time`.
+проверяет стиль. Код другого блока импортируйте от корня: `from analysis.common.sync.stream import load_stream`.
 
 Записи храните в `polar/data/`, результаты — в `results/`: эти папки в git не попадают.
 
