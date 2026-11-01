@@ -13,6 +13,7 @@
 /polar/*
 !/polar/VerityLogger/
 /polar/VerityLogger/README_full.md
+/analysis/DATA_CONTRACT.md
 
 # внутри приложения: сборки, личные настройки Xcode, кэш Python, журналы
 polar/VerityLogger/build/
