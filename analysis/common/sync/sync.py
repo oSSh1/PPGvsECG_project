@@ -267,11 +267,19 @@ def device_clock(ref):
 
     # Куски записи без разрывов связи. Ступени внутри куска — подводки часов телефона, они так и остаются вычтенными.
     # Ступень на границе кусков — остановка часов датчика и уход за разрыв: её возвращаем через shift.
+    # Каждая вычтенная ступень относится к одному, ближайшему разрыву, если лежит от него не дальше
+    # SIDE · WINDOW_S: расстояние считается до конца разрыва, если ступень после него, и до начала — если до.
     new_piece = (np.diff(phone) > GAP_S * 1e9) | ((b["flags"][1:] & 1) == 1)
+    starts = np.flatnonzero(new_piece) + 1                          # первая пачка каждого нового куска
     shift = np.zeros(len(phone), dtype=np.int64)
-    for k in np.flatnonzero(new_piece) + 1:                          # первая пачка нового куска
-        near = np.flatnonzero(np.abs(phone - phone[k]) <= SIDE * WINDOW_S * 1e9)
-        shift[k:] += removed[near[-1]] - removed[near[0]]
+    near = SIDE * WINDOW_S * 1e9
+    for e in np.flatnonzero(np.diff(removed)) + 1:                  # пачка, с которой вычтена ступень
+        if len(starts) == 0:
+            break
+        dist = np.where(e >= starts, phone[e] - phone[starts], phone[starts - 1] - phone[e]).astype(float)
+        j = np.argmin(np.abs(dist))
+        if abs(dist[j]) <= near:                                     # ступень у разрыва — часы датчика
+            shift[starts[j]:] += removed[e] - removed[e - 1]
 
     # Шкала — часы телефона в конце записи, после последней подводки: приборы заканчивают запись вместе,
     # поэтому у обоих она одна и та же
