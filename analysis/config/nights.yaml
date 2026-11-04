@@ -1,1 +1,9 @@
-
+nights:                                              # список ночей; одна ночь — один блок, начинается с «-»
+  - night: p1_n01                                    # код ночи: p<человек>_n<номер>, по нему ночь вызывают в коде
+    person: p1                                       # код человека: p1…p5
+    role: pilot                                      # для чего ночь: selection | confirmation | psg | pilot
+    recordings: [/Users/osh1/Desktop/30.10.2026]     # папка записи: полный путь к папке с данными ночи
+  - night:                                           
+    person:                                          
+    role:                                            
+    recordings: []                                   
