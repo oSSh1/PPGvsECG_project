@@ -145,14 +145,16 @@ git switch -c ecg-detector
 
 Создайте файл в папке своего блока: панель Explorer → **New File** → `analysis/common/ecg/detector.py`.
 
-Запускайте из корня проекта через `uv run`, активировать `.venv` не нужно:
+Файл можно запустить кнопкой **Run** справа вверху (нужен интерпретатор `.venv` из шага 7) или из корня
+проекта через `uv run`, активировать `.venv` не нужно:
 ```
 uv run python -m analysis.common.ecg.detector
 uv run python -m pytest analysis/common/ecg
 uv run ruff check analysis/common/ecg
 ```
 Первая команда запускает файл (путь через точки, без `.py`), вторая — тесты из файлов `test_*.py`, третья
-проверяет стиль. Код другого блока импортируйте от корня: `from analysis.common.sync.stream import load_stream`.
+проверяет стиль. Код другого блока импортируйте от корня: `from analysis.common.sync.sync import load_stream`.
+Так импорт работает из любого файла: `uv sync` ставит проект в `.venv` как пакет.
 
 Записи храните в `polar/data/`, результаты — в `results/`: эти папки в git не попадают.
 
@@ -232,7 +234,7 @@ git commit -m "env: добавлена библиотека название"
 | `uv: command not found` (Windows: `not recognized`) | Откройте новый терминал. На macOS и Linux также подойдёт `source ~/.local/bin/env` |
 | `torch` … `doesn't have a source distribution or wheel` | Компьютер не подходит: см. начало инструкции |
 | VS Code подчёркивает импорты или не находит библиотеки | Выбран не тот интерпретатор: шаг 7 |
-| `No module named 'analysis'` | Запускайте из корня проекта: `uv run python -m analysis.common.ecg.detector`, а не кнопкой Run и не по пути к файлу |
+| `No module named 'analysis'` | Выполните `uv sync` в корне проекта. При запуске кнопкой Run проверьте интерпретатор: шаг 7 |
 | Ошибка импорта после `git pull` | Выполните `uv sync` |
 | Окружение сломалось | Удалите папку `.venv` и выполните `uv sync` |
 | `uv.lock` изменён, хотя библиотеки вы не добавляли | Выполните `git restore uv.lock` |
