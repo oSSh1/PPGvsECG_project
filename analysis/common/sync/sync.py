@@ -1,121 +1,312 @@
+"""Синхронизация, начальная версия: записи .bin → отсчёты каждого потока в общей шкале времени.
+Содержание:
+1. Чтение. Каждый .bin — пачки отсчётов. У пачки есть время прихода на телефон (phone_ns),
+   у каждого отсчёта — время по часам датчика. Настоящая метка датчика только у последнего
+   отсчёта пачки (last_ns), остальные SDK раскладывает сам; здесь они берутся как есть.
+2. Ступени. В разности phone_ns − last_ns есть ступени: подводки часов телефона и остановки
+   часов датчика на разрывах связи. Они вычитаются.
+3. Прямая. По нижней огибающей разности без ступеней строится прямая phone = c + w·last.
+4. Шкала. Время каждого отсчёта: c + w·ts_device_ns + сдвиг его куска записи.
+"""
 import struct
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
+import yaml
+import matplotlib.pyplot as plt
+from datetime import datetime
 
-HDR = struct.Struct("<4sBBBBHhq")   # 20 байт заголовка файла (h — пояс имени файла, минуты от UTC)
-BATCH = struct.Struct("<HHBBq")     # 14 байт заголовка пачки
-BATCH_MAGIC = 0xB47C
-KINDS = {1: "ppg", 2: "acc", 3: "gyro", 4: "ecg", 5: "hr"}
-DEVICES = {0: "Verity Sense", 1: "Polar H10"}   # байт 7 заголовка файла (до 29.10.2026 там всегда 0)
+
+# ---------------------------------------------------------------------------
+# Настройки
+# ---------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[3]           # корень проекта (папка с pyproject.toml)
+RECORDINGS = ROOT / "polar/data/Recordings"          # где лежат записи
+NIGHTS_FILE = ROOT / "analysis/config/nights.yaml"   # код ночи → папка записи
+
+REFERENCE = {"Verity": "ppg", "H10": "ecg"}   # по какому потоку прибора считаются c и w
 STREAMS = ("ppg", "acc", "gyro", "ecg")
-COLUMNS = {("ppg", 4): ["ppg0", "ppg1", "ppg2", "ambient"], ("acc", 3): ["x_mg", "y_mg", "z_mg"],
-           ("gyro", 3): ["x_mdps", "y_mdps", "z_mdps"], ("ecg", 1): ["ecg_uv"]}
-DEVICE_DIRS = ("Verity", "H10")
-FIELDS = ["file", "off", "n", "c", "flags", "phone", "first", "last"]
+
+WINDOW_S = 20       # окно для минимума разности при поиске ступеней, с
+SIDE = 4            # уровень до и после ступени — медиана по стольким окнам
+MIN_STEP_MS = 20    # меньшие изменения уровня ступенью не считаются, мс
+LINE_PARTS = 20     # на сколько окон делится поток, когда строится прямая
+GAP_S = 5           # пауза между пачками длиннее этого — разрыв связи, с
 
 
-def scan_bin(path: Path) -> dict:
+# ---------------------------------------------------------------------------
+# 1. Чтение .bin
+# ---------------------------------------------------------------------------
+#
+# Файл: заголовок 20 байт, затем пачки подряд.
+# Пачка: заголовок 14 байт, затем n отсчётов; отсчёт — время датчика u64 и channels чисел i32.
+
+FILE_HEADER = struct.Struct("<4sBBBBHhq")   # "VLOG", версия, поток, каналы, прибор, номинал Гц, пояс, создан
+BATCH_HEADER = struct.Struct("<HHBBq")      # метка 0xB47C, n, каналы, флаги, время прихода на телефон
+BATCH_MAGIC = 0xB47C
+
+DEVICES = {0: "Verity Sense", 1: "Polar H10"}
+COLUMNS = {
+    ("ppg", 4): ["ppg0", "ppg1", "ppg2", "ambient"],
+    ("acc", 3): ["x_mg", "y_mg", "z_mg"],
+    ("gyro", 3): ["x_mdps", "y_mdps", "z_mdps"],
+    ("ecg", 1): ["ecg_uv"],
+}
+
+
+def scan_bin(path):
+    """Читает заголовок файла и находит в нём все целые пачки (сами отсчёты не читает)."""
     data = path.read_bytes()
-    if len(data) < HDR.size:
-        raise ValueError(f"{path.name}: файл короче заголовка")
-    magic, _ver, kind, ch, device, fs, tz_min, created = HDR.unpack_from(data, 0)
-    if magic != b"VLOG":
-        raise ValueError(f"{path.name}: не файл Verity Logger")
-    rows, resyncs, truncated, damaged = [], 0, False, False
-    off = HDR.size
-    while off + BATCH.size <= len(data):
-        bm, n, c, flags, ph = BATCH.unpack_from(data, off)
-        rec = 8 + 4 * c
-        end = off + BATCH.size + n * rec
-        ok = bm == BATCH_MAGIC and n > 0 and 0 < c <= 64 and abs(ph - created) < 30 * 86400 * 10**9
-        if ok and end > len(data):
-            if not damaged:
-                truncated = True                    # недописанный хвост (приложение выгрузили)
+    _magic, _version, _kind, _channels, device, nominal_fs, _tz, created = FILE_HEADER.unpack_from(data, 0)
+
+    batches = []          # (смещение отсчётов, n, каналы, флаги, phone_ns, last_ns)
+    pos = FILE_HEADER.size
+    while pos + BATCH_HEADER.size <= len(data):
+        magic, n, channels, flags, phone_ns = BATCH_HEADER.unpack_from(data, pos)
+        sample_size = 8 + 4 * channels
+        end = pos + BATCH_HEADER.size + n * sample_size
+
+        looks_ok = (magic == BATCH_MAGIC and n > 0 and 0 < channels <= 64
+                    and abs(phone_ns - created) < 30 * 86400e9)            # пришла в пределах месяца от создания файла
+        if looks_ok and end > len(data):
+            break                                                          # недописанный хвост файла
+        if looks_ok:
+            first_ns = struct.unpack_from("<Q", data, pos + BATCH_HEADER.size)[0]
+            last_ns = struct.unpack_from("<Q", data, end - sample_size)[0]
+            looks_ok = -60e9 <= last_ns - first_ns <= n * 1e9 + 600e9   # пачка не оборвана посередине
+
+        if not looks_ok:
+            # Испорченное место или недописанный хвост: ищем следующую пачку по её метке
+            pos = data.find(BATCH_MAGIC.to_bytes(2, "little"), pos + 1)
+            if pos < 0:
                 break
-            ok = False
-        if ok:
-            first = struct.unpack_from("<Q", data, off + BATCH.size)[0]
-            last = struct.unpack_from("<Q", data, end - rec)[0]
-            # оборванная пачка посреди файла: последний отсчёт читается из чужих байтов
-            ok = -60 * 10**9 <= last - first <= n * 10**9 + 600 * 10**9
-        if not ok:                                  # повреждение: ищем следующую пачку
-            if not damaged:
-                resyncs += 1
-                damaged = True
-            nxt = data.find(BATCH_MAGIC.to_bytes(2, "little"), off + 1)
-            if nxt < 0:
-                break
-            off = nxt
             continue
-        damaged = False
-        rows.append((off + BATCH.size, n, c, flags, ph, first, last))
-        off = end
-    return {"kind": KINDS.get(kind, f"kind{kind}"), "channels": ch, "nominal_fs": fs, "created": created,
-            "device": DEVICES.get(device, f"датчик {device}"),
-            "tz_minutes": tz_min, "rows": rows, "resyncs": resyncs, "truncated": truncated}
+
+        batches.append((pos + BATCH_HEADER.size, n, channels, flags, phone_ns, last_ns))
+        pos = end
+
+    return {"device": DEVICES.get(device, f"прибор {device}"), "nominal_fs": nominal_fs,
+            "created": created, "batches": batches}
 
 
-def read_stream(session: Path, prefix: str) -> dict | None:
-    files = list(session.glob(f"{prefix}_*.bin"))
-    if not files:
+def read_stream(folder, name):
+    """Один поток прибора (например ppg) из всех его почасовых файлов. Нет файлов — None."""
+    paths = list(Path(folder).glob(f"{name}_*.bin"))
+    if not paths:
         return None
-    # порядок — по времени создания из заголовка, а не по имени: имена по местному часу,
-    # а он может повторяться (перевод часов) или прыгать (смена пояса)
-    parts = [scan_bin(f) for f in files]
-    order = sorted(range(len(files)), key=lambda i: (parts[i]["created"], files[i].name))
-    files, parts = [files[i] for i in order], [parts[i] for i in order]
-    rows = [(i, *r) for i, p in enumerate(parts) for r in p["rows"]]
-    channels = parts[0]["channels"]
-    other = {}
-    a = np.array(rows, dtype=np.int64).reshape(-1, len(FIELDS))
-    m = {k: a[:, j] for j, k in enumerate(FIELDS)}
-    if rows:
-        # каналов в пачке может быть разное число (у PPG бывают кадры другого типа) — берём основное
-        weight = np.bincount(m["c"], weights=m["n"])
-        channels = int(np.argmax(weight))
-        other = {int(c): int(w) for c, w in enumerate(weight) if w and c != channels}
-    b = {k: v[m["c"] == channels] for k, v in m.items()}
 
-    dt = np.dtype([("ts", "<u8"), ("v", "<i4", (channels,))])
-    ts_parts, v_parts = [], []
-    for fi in np.unique(b["file"]):
-        data = files[fi].read_bytes()
-        for j in np.flatnonzero(b["file"] == fi):
-            r = np.frombuffer(data, dtype=dt, count=int(b["n"][j]), offset=int(b["off"][j]))
-            ts_parts.append(r["ts"])
-            v_parts.append(r["v"])
+    # Файлы по порядку создания (из заголовка): имена по местному часу могут повторяться
+    files = sorted(((scan_bin(p), p) for p in paths), key=lambda f: (f[0]["created"], f[1].name))
+
+    # Все пачки всех файлов: (номер файла, смещение, n, каналы, флаги, phone_ns, last_ns)
+    rows = np.array([(i, *b) for i, (info, _) in enumerate(files) for b in info["batches"]],
+                    dtype=np.int64).reshape(-1, 7)
+    if len(rows) == 0:
+        return None
+    file_idx, offset, n, channels, flags, phone_ns, last_ns = rows.T
+
+    # Изредка попадаются кадры с другим числом каналов — берём только основное
+    main_channels = int(np.argmax(np.bincount(channels, weights=n)))
+    keep = channels == main_channels
+    file_idx, offset, n, flags, phone_ns, last_ns = (a[keep] for a in (file_idx, offset, n, flags, phone_ns, last_ns))
+
+    # Отсчёты: время датчика и значения
+    sample = np.dtype([("ts", "<u8"), ("v", "<i4", (main_channels,))])
+    ts_parts, value_parts = [], []
+    for i, (_, path) in enumerate(files):
+        data = path.read_bytes()
+        for j in np.flatnonzero(file_idx == i):
+            s = np.frombuffer(data, dtype=sample, count=int(n[j]), offset=int(offset[j]))
+            ts_parts.append(s["ts"])
+            value_parts.append(s["v"])
+
+    info = files[0][0]
     return {
-        "name": prefix, "device": parts[0]["device"], "nominal_fs": parts[0]["nominal_fs"],
-        "tz_minutes": sorted({p["tz_minutes"] for p in parts}),
-        "columns": COLUMNS.get((prefix, channels), [f"ch{i}" for i in range(channels)]),
-        "ts_device_ns": np.concatenate(ts_parts).astype(np.int64) if ts_parts else np.zeros(0, np.int64),
-        "values": np.concatenate(v_parts) if v_parts else np.zeros((0, channels), np.int32),
-        "batches": {"n": b["n"], "start": np.r_[0, np.cumsum(b["n"])[:-1]] if len(b["n"]) else b["n"], "flags": b["flags"],
-                    "phone_ns": b["phone"], "first_ns": b["first"], "last_ns": b["last"]},
-        "resyncs": sum(p["resyncs"] for p in parts),
-        "truncated_files": [f.name for f, p in zip(files, parts) if p["truncated"]],
-        "other_channels": other,
+        "device": info["device"],
+        "nominal_fs": info["nominal_fs"],
+        "columns": COLUMNS.get((name, main_channels), [f"ch{k}" for k in range(main_channels)]),
+        "ts_device_ns": np.concatenate(ts_parts).astype(np.int64),   # время датчика каждого отсчёта
+        "values": np.concatenate(value_parts),                       # N × каналы, int32
+        "batches": {"n": n, "flags": flags, "phone_ns": phone_ns, "last_ns": last_ns},
     }
 
 
-def read_session(path, streams=STREAMS) -> dict:
-    """Папка одного датчика: {"ppg": …, "acc": …, "gyro": …, "ecg": …}; потока нет — значение None."""
-    return {prefix: read_stream(Path(path), prefix) for prefix in streams}
+def read_recording(path, streams=STREAMS):
+    """Вся запись: {"Verity": {"ppg": …, …}, "H10": {"ecg": …, …}}.
+    Старая запись одного прибора (без подпапок Verity/H10) — под ключом этого прибора."""
+    path = Path(path)
+    device_dirs = [path / d for d in ("Verity", "H10") if (path / d).is_dir()]
+    if device_dirs:
+        return {d.name: {s: read_stream(d, s) for s in streams} for d in device_dirs}
+
+    found = {s: read_stream(path, s) for s in streams}
+    first = next((f for f in found.values() if f is not None), None)
+    device = "H10" if first and first["device"] == "Polar H10" else "Verity"
+    return {device: found}
 
 
-def read_recording(path, streams=STREAMS) -> dict:
-    """Вся запись: {"Verity": read_session(…/Verity), "H10": read_session(…/H10)} — какие датчики писали.
-    Старую сессию одного датчика (rec_… или h10_… до 30.10.2026) возвращает под ключом её датчика."""
-    p = Path(path)
-    subs = [p / d for d in DEVICE_DIRS if (p / d).is_dir()]
-    if subs:
-        return {d.name: read_session(d, streams) for d in subs}
-    s = read_session(p, streams)
-    present = [st for st in s.values() if st is not None]
-    name = "H10" if present and present[0]["device"] == "Polar H10" else "Verity"
-    return {name: s}
+# ---------------------------------------------------------------------------
+# 2, 3. Ступени и прямая phone = c + w·last
+# ---------------------------------------------------------------------------
+
+def window_minima(diff, phone_ns):
+    """В каждом окне WINDOW_S секунд — номер пачки с наименьшей разностью (наименьшей задержкой Bluetooth)."""
+    window = (phone_ns - phone_ns[0]) // int(WINDOW_S * 1e9)
+    starts = np.r_[0, np.flatnonzero(np.diff(window)) + 1]
+    stops = np.r_[starts[1:], len(diff)]
+    return np.array([a + np.argmin(diff[a:z]) for a, z in zip(starts, stops) if z - a >= 3])  # окна из 1–2 пачек пропускаются
 
 
-rec = read_recording('/Users/osh1/Desktop/30.10.2026')
-print(list(rec["Verity"]["ppg"]))
+def find_steps(level):
+    """Номера окон, где уровень устойчиво меняется больше чем на MIN_STEP_MS.
+    Изменение = медиана SIDE окон после границы − медиана SIDE окон до неё."""
+    def jump(k):
+        return np.median(level[k:k + SIDE]) - np.median(level[k - SIDE:k])
+
+    steps = []
+    k = SIDE
+    while k <= len(level) - SIDE:
+        if abs(jump(k)) <= MIN_STEP_MS * 1e6:
+            k += 1
+            continue
+        # Ступень рядом: точная граница — где изменение самое большое
+        candidates = range(k, min(len(level) - SIDE + 1, k + 2 * SIDE))
+        k = max(candidates, key=lambda j: abs(jump(j)))
+        steps.append(k)
+        k += SIDE
+    return steps
+
+
+def stepless_offset(stream):
+    """phone_ns − last_ns каждой пачки, нс, с вычтенными ступенями."""
+    b = stream["batches"]
+    phone = b["phone_ns"].astype(np.int64)
+    diff = phone - b["last_ns"].astype(np.int64)
+    out = diff.copy()
+
+    lo = window_minima(diff, phone)
+    if len(lo) < 2 * SIDE + 1:
+        return out
+    mins = diff[lo].astype(float)    # нижняя огибающая
+    t = phone[lo].astype(float)
+
+    # 1) где ступени
+    steps = find_steps(mins)
+
+    # 2) наклон огибающей без ступеней — уход кварца, чтобы не путать его с высотой ступени
+    flat = mins.copy()
+    for k in steps:
+        flat[k:] -= np.median(mins[k:k + SIDE]) - np.median(mins[k - SIDE:k])
+    slope = np.polyfit((t - t[0]) / 1e9, flat / 1e9, 1)[0]
+
+    # 3) высота каждой ступени и её точное место, затем вычитание
+    for k in steps:
+        before = np.median(mins[k - SIDE:k] - slope * t[k - SIDE:k])
+        after = np.median(mins[k:k + SIDE] - slope * t[k:k + SIDE])
+        height = after - before
+
+        # Ступень может лежать внутри окна: смотрим все пачки окон, по которым считались уровни,
+        # и ищем, где разность пересекает середину между уровнями
+        a, z = lo[k - SIDE], lo[min(k + SIDE - 1, len(lo) - 1)]
+        seg = diff[a:z + 1].astype(float) - slope * phone[a:z + 1].astype(float)
+        if height < 0:
+            below = np.flatnonzero(seg < before - abs(height) / 2)   # первая пачка нового, нижнего уровня
+            at = a + below[0] if len(below) else lo[k]
+        else:
+            below = np.flatnonzero(seg < after - height / 2)         # последняя пачка старого, нижнего уровня
+            at = a + below[-1] + 1 if len(below) else lo[k]
+
+        out[at:] -= int(round(height))
+    return out
+
+
+def envelope_line(clear_diff, last_ns):
+    """Прямая по нижней огибающей разности без ступеней: phone = c + w·last"""
+    x = (last_ns - last_ns[0]) / 1e9         # с от первой пачки
+    y = (clear_diff - clear_diff[0]) / 1e9   # с от первой разности
+
+    windows = np.array_split(np.arange(len(y)), LINE_PARTS)
+    lo = np.array([win[np.argmin(y[win])] for win in windows if len(win)])
+    b, a = np.polyfit(x[lo], y[lo], 1)       # y = a + b·x
+
+    # phone − last = A + b·last  →  phone = A + (1 + b)·last
+    c = clear_diff[0] + a * 1e9 - b * last_ns[0]
+    w = 1 + b
+    return c, w
+
+
+def real_rate(stream):
+    """Настоящая частота потока по часам датчика, Гц: отсчёты между соседними пачками / время между ними."""
+    b = stream["batches"]
+    n = b["n"][1:].astype(float)                    # отсчётов от последнего отсчёта прошлой пачки до последнего этой
+    dt = np.diff(b["last_ns"]) / 1e9                # с между ними
+    restart = (b["flags"][1:] & 1) == 1             # первая пачка после запуска потока
+
+    usable = ~restart & (dt > 0)
+    n, dt = n[usable], dt[usable]
+    normal = np.abs(n / dt / stream["nominal_fs"] - 1) < 0.2   # без пачек после потерь и остановок часов
+    return n[normal].sum() / dt[normal].sum()
+
+
+# ---------------------------------------------------------------------------
+# 4. Общая шкала
+# ---------------------------------------------------------------------------
+
+def device_clock(ref):
+    """Часы прибора по опорному потоку: время = c + w·ts + shift[пачки].
+    Возвращает c, w, last_ns опорных пачек и shift для каждой из них, нс."""
+    b = ref["batches"]
+    phone = b["phone_ns"].astype(np.int64)
+    last = b["last_ns"].astype(np.int64)
+
+    clear = stepless_offset(ref)
+    c, w = envelope_line(clear, last)
+    removed = (phone - last) - clear     # сколько вычтено из каждой пачки, нс
+
+    # Куски записи без разрывов связи. Ступени внутри куска — подводки часов телефона, они так и остаются вычтенными.
+    # Ступень на границе кусков — остановка часов датчика и уход за разрыв: её возвращаем через shift.
+    new_piece = (np.diff(phone) > GAP_S * 1e9) | ((b["flags"][1:] & 1) == 1)
+    shift = np.zeros(len(phone), dtype=np.int64)
+    for k in np.flatnonzero(new_piece) + 1:                          # первая пачка нового куска
+        near = np.flatnonzero(np.abs(phone - phone[k]) <= SIDE * WINDOW_S * 1e9)
+        shift[k:] += removed[near[-1]] - removed[near[0]]
+
+    # Шкала — часы телефона в конце записи, после последней подводки: приборы заканчивают запись вместе,
+    # поэтому у обоих она одна и та же
+    phone_corrections = removed[-1] - removed[0] - shift[-1]
+    shift += phone_corrections
+    return c, w, last, shift
+
+
+def recording_dir(night):
+    """Папка записи по коду ночи из nights.yaml (путь там может быть и полным)."""
+    nights = yaml.safe_load(NIGHTS_FILE.read_text())["nights"]
+    row = next(r for r in nights if r["night"] == night)
+    return RECORDINGS / row["recordings"][0]
+
+
+def load_stream(night, device, stream):
+    """Отсчёты одного потока ночи в общей шкале.
+    t_ns — время каждого отсчёта, нс; values — значения; columns — их названия;
+    fs_hz — частота в секундах общей шкалы; gaps — разрывы (start_ns, end_ns)."""
+    rec = read_recording(recording_dir(night), streams={stream, REFERENCE[device]})[device]
+    s = rec[stream]
+    c, w, ref_last, ref_shift = device_clock(rec[REFERENCE[device]])
+
+    # Время: c + w·ts + сдвиг той опорной пачки, в которую попадает отсчёт.
+    # Считается от первого отсчёта, чтобы не терять точность float на числах ~10¹⁸.
+    ts = s["ts_device_ns"]
+    k = np.clip(np.searchsorted(ref_last, ts), 0, len(ref_last) - 1)
+    t0 = int(round(c + w * ts[0]))
+    t_ns = t0 + np.round(w * (ts - ts[0])).astype(np.int64) + ref_shift[k]
+
+    fs_hz = real_rate(s) / w
+    i = np.flatnonzero(np.diff(t_ns) > 1.5 * 1e9 / fs_hz)   # шаг больше 1,5 обычного — разрыв
+    gaps = pd.DataFrame({"start_ns": t_ns[i], "end_ns": t_ns[i + 1]})
+
+    return {"t_ns": t_ns, "values": s["values"], "columns": s["columns"], "fs_hz": fs_hz, "gaps": gaps}
+
+
+
