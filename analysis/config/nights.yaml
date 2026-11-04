@@ -2,8 +2,20 @@ nights:                                              # список ночей; 
   - night: p1_n01                                    # код ночи: p<человек>_n<номер>, по нему ночь вызывают в коде
     person: p1                                       # код человека: p1…p5
     role: pilot                                      # для чего ночь: selection | confirmation | psg | pilot
-    recordings: [/Users/osh1/Desktop/30.10.2026]     # папка записи: полный путь к папке с данными ночи
-  - night:                                           
-    person:                                          
-    role:                                            
-    recordings: []                                   
+    recordings: [30.10]                         # папка записи: путь от папки репозитория polar/data/Recordings/<имя_файла>
+  - night: p1_n02                                           
+    person: p1                                          
+    role: pilot                                            
+    recordings: [31.10]
+  - night: p1_n03                                           
+    person: p1                                          
+    role: pilot                                            
+    recordings: [1.11]
+  - night: p1_n04                                           
+    person: p1                                          
+    role: pilot                                            
+    recordings: [2.11]    
+  - night: p1_n05                                           
+    person: p1                                          
+    role: pilot                                            
+    recordings: [3.11]                                          
