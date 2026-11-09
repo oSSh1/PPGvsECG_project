@@ -1,12 +1,16 @@
-"""Синхронизация, начальная версия: записи .bin → отсчёты каждого потока в общей шкале времени.
-Содержание:
+"""
 1. Чтение. Каждый .bin — пачки отсчётов. У пачки есть время прихода на телефон (phone_ns),
    у каждого отсчёта — время по часам датчика. Настоящая метка датчика только у последнего
-   отсчёта пачки (last_ns), остальные SDK раскладывает сам; здесь они берутся как есть.
-2. Ступени. В разности phone_ns − last_ns есть ступени: подводки часов телефона и остановки
-   часов датчика на разрывах связи. Они вычитаются.
-3. Прямая. По нижней огибающей разности без ступеней строится прямая phone = c + w·last.
-4. Шкала. Время каждого отсчёта: c + w·ts_device_ns + сдвиг его куска записи.
+   отсчёта пачки (last_ns), остальные SDK раскладывает сам.
+2. Пачки. Растянутые SDK пачки (после потерянного кадра) и первая пачка каждого запуска потока
+   раскладываются заново: от last_ns назад с настоящим шагом.
+3. Часы телефона. В разности phone_ns − last_ns ищутся ступени у обоих приборов. Подводки часов
+   телефона собираются в один список, и время прихода у обоих приборов переводится на часы телефона
+   в конце ночи — одними и теми же подводками.
+4. Часы прибора. Оставшиеся ступени — часы датчика: остановки, откаты при перезагрузке, уход за
+   разрыв. Они вычитаются, по нижней огибающей строится прямая phone = c + w·last, затем ступени
+   возвращаются сдвигом своего куска записи.
+5. Шкала. Время отсчёта: c + w·ts + сдвиг его куска; по этой шкале — частота и разрывы.
 """
 import struct
 from pathlib import Path
@@ -14,9 +18,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
-import matplotlib.pyplot as plt
-from datetime import datetime
-
 
 # ---------------------------------------------------------------------------
 # Настройки
@@ -24,9 +25,9 @@ from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[3]           # корень проекта (папка с pyproject.toml)
 RECORDINGS = ROOT / "polar/data/Recordings"          # где лежат записи
-NIGHTS_FILE = ROOT / "analysis/config/nights.yaml"   # код ночи → папка записи
+NIGHTS_FILE = ROOT / "analysis/config/nights.yaml"   # код ночи → папки записей
 
-REFERENCE = {"Verity": "ppg", "H10": "ecg"}   # по какому потоку прибора считаются c и w
+REFERENCE = {"Verity": "ppg", "H10": "ecg"}   # по какому потоку прибора считаются его часы
 STREAMS = ("ppg", "acc", "gyro", "ecg")
 
 WINDOW_S = 20       # окно для минимума разности при поиске ступеней, с
@@ -34,6 +35,11 @@ SIDE = 4            # уровень до и после ступени — ме�
 MIN_STEP_MS = 20    # меньшие изменения уровня ступенью не считаются, мс
 LINE_PARTS = 20     # на сколько окон делится поток, когда строится прямая
 GAP_S = 5           # пауза между пачками длиннее этого — разрыв связи, с
+NEAR_S = SIDE * WINDOW_S   # ступень не дальше этого от разрыва — ступень разрыва, с
+MATCH_MS = 10       # ступени двух приборов — одна подводка телефона, если высоты отличаются меньше этого
+                    # (или меньше 10 % высоты), мс
+STRETCH = 0.1       # шаг пачки отличается от настоящего больше этой доли — пачка растянута SDK
+START_TOL = 0.0005  # первая пачка запуска: шаг отличается больше этой доли — SDK разложил её по номиналу
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +154,61 @@ def read_recording(path, streams=STREAMS):
 
 
 # ---------------------------------------------------------------------------
-# 2, 3. Ступени и прямая phone = c + w·last
+# 2. Пачки: частота и растянутые пачки
+# ---------------------------------------------------------------------------
+
+def restarts(b):
+    """Для каждой пачки, кроме первой: поток запущен заново — флаг запуска или откат часов датчика назад."""
+    return ((b["flags"][1:] & 1) == 1) | (np.diff(b["last_ns"]) < 0)
+
+
+def real_rate(b, nominal_fs):
+    """Настоящая частота по часам датчика, Гц: отсчёты между соседними пачками / время между ними.
+    b — таблица пачек потока или её часть."""
+    n = b["n"][1:].astype(float)                    # отсчётов от последнего отсчёта прошлой пачки до последнего этой
+    dt = np.diff(b["last_ns"]) / 1e9                # с между ними
+    usable = ~restarts(b) & (dt > 0)
+    n, dt = n[usable], dt[usable]
+    normal = np.abs(n / dt / nominal_fs - 1) < 0.2  # без пачек после потерь и остановок часов
+    if not normal.any():
+        return float(nominal_fs)                     # слишком короткий кусок
+    return n[normal].sum() / dt[normal].sum()
+
+
+def even_out(stream):
+    """Время датчика каждого отсчёта, нс, с исправленными пачками.
+    Метка датчика точная только у последнего отсчёта пачки, остальные SDK раскладывает сам:
+    - после потерянного кадра растягивает отсчёты следующей пачки на всю дыру;
+    - первую пачку после запуска потока раскладывает по номинальной частоте, а настоящая другая.
+    Такие пачки раскладываются заново: от последнего отсчёта назад с настоящим шагом своего запуска.
+    Дыра остаётся перед пачкой, где она и была."""
+    b = stream["batches"]
+    n, last = b["n"], b["last_ns"]
+    begin = np.cumsum(n) - n                        # номер первого отсчёта каждой пачки
+    ts = stream["ts_device_ns"].copy()
+    spacing = (last - ts[begin]) / np.maximum(n - 1, 1)   # шаг внутри пачки, как его разложил SDK
+
+    # Настоящий шаг — свой у каждого запуска потока (у ACC H10 частота меняется от запуска к запуску)
+    run = np.r_[0, np.cumsum(restarts(b))]
+    step = np.empty(len(n))
+    for r in range(run[-1] + 1):
+        mine = run == r
+        step[mine] = 1e9 / real_rate({k: v[mine] for k, v in b.items()}, stream["nominal_fs"])
+
+    off = np.abs(spacing / step - 1)
+    first_of_run = np.r_[True, restarts(b)]
+    fix = (n > 1) & ((off > STRETCH) | (first_of_run & (off > START_TOL)))
+
+    # Отсчёт k из n исправляемой пачки: last − (n − 1 − k)·step
+    m = np.repeat(fix, n)
+    k = np.arange(len(ts)) - np.repeat(begin, n)
+    back = (np.repeat(n, n) - 1 - k)[m] * np.repeat(step, n)[m]
+    ts[m] = np.repeat(last, n)[m] - np.round(back).astype(np.int64)
+    return ts
+
+
+# ---------------------------------------------------------------------------
+# 3. Ступени разности phone − last
 # ---------------------------------------------------------------------------
 
 def window_minima(diff, phone_ns):
@@ -179,11 +239,9 @@ def find_steps(level):
     return steps
 
 
-def stepless_offset(stream):
-    """phone_ns − last_ns каждой пачки, нс, с вычтенными ступенями."""
-    b = stream["batches"]
-    phone = b["phone_ns"].astype(np.int64)
-    diff = phone - b["last_ns"].astype(np.int64)
+def stepless_offset(phone, last):
+    """phone − last каждой пачки, нс, с вычтенными ступенями."""
+    diff = phone - last
     out = diff.copy()
 
     lo = window_minima(diff, phone)
@@ -195,22 +253,31 @@ def stepless_offset(stream):
     # 1) где ступени
     steps = find_steps(mins)
 
-    # 2) наклон огибающей без ступеней — уход кварца, чтобы не путать его с высотой ступени
+    # 2) наклон огибающей без ступеней — уход кварца, чтобы не путать его с высотой ступени.
+    # Окна рядом со ступенью в наклон не берутся: граница ступени может быть найдена на окно
+    # раньше или позже, и одно такое окно с огромной ступенью (откат часов) испортило бы наклон
     flat = mins.copy()
+    use = np.ones(len(mins), dtype=bool)
     for k in steps:
         flat[k:] -= np.median(mins[k:k + SIDE]) - np.median(mins[k - SIDE:k])
-    slope = np.polyfit((t - t[0]) / 1e9, flat / 1e9, 1)[0]
+        use[k - SIDE:k + SIDE] = False
+    if use.sum() < 2:                # короткая запись: окон без ступеней не осталось
+        use[:] = True
+    slope = np.polyfit((t[use] - t[0]) / 1e9, flat[use] / 1e9, 1)[0]
 
-    # 3) высота каждой ступени и её точное место, затем вычитание
+    # 3) высота каждой ступени и её точное место, затем вычитание.
+    # Уход кварца здесь вычитается по часам датчика: если они откатились назад, время датчика
+    # прыгает, а время телефона нет, и по телефону к высоте ступени добавилась бы ошибка slope·прыжок
+    L = last[lo].astype(float)
     for k in steps:
-        before = np.median(mins[k - SIDE:k] - slope * t[k - SIDE:k])
-        after = np.median(mins[k:k + SIDE] - slope * t[k:k + SIDE])
+        before = np.median(mins[k - SIDE:k] - slope * L[k - SIDE:k])
+        after = np.median(mins[k:k + SIDE] - slope * L[k:k + SIDE])
         height = after - before
 
         # Ступень может лежать внутри окна: смотрим все пачки окон, по которым считались уровни,
         # и ищем, где разность пересекает середину между уровнями
         a, z = lo[k - SIDE], lo[min(k + SIDE - 1, len(lo) - 1)]
-        seg = diff[a:z + 1].astype(float) - slope * phone[a:z + 1].astype(float)
+        seg = diff[a:z + 1].astype(float) - slope * last[a:z + 1].astype(float)
         if height < 0:
             below = np.flatnonzero(seg < before - abs(height) / 2)   # первая пачка нового, нижнего уровня
             at = a + below[0] if len(below) else lo[k]
@@ -218,9 +285,112 @@ def stepless_offset(stream):
             below = np.flatnonzero(seg < after - height / 2)         # последняя пачка старого, нижнего уровня
             at = a + below[-1] + 1 if len(below) else lo[k]
 
-        out[at:] -= int(round(height))
+        out[at:] -= round(height)
     return out
 
+
+def found_steps(phone, last):
+    """Ступени разности phone − last: номера первых пачек после ступеней, их высоты (нс)
+    и сама разность без ступеней."""
+    clear = stepless_offset(phone, last)
+    removed = (phone - last) - clear                 # сколько вычтено из каждой пачки
+    at = np.flatnonzero(np.diff(removed)) + 1
+    return at, removed[at] - removed[at - 1], clear
+
+
+def piece_starts(b):
+    """Первая пачка каждого куска записи, кроме первого: перед ней разрыв связи дольше GAP_S
+    или поток запущен заново."""
+    new_piece = (np.diff(b["phone_ns"]) > GAP_S * 1e9) | restarts(b)
+    return np.flatnonzero(new_piece) + 1
+
+
+def near_piece_start(phone, starts, e):
+    """Начало куска, разрыв перед которым не дальше NEAR_S от пачки e; нет такого — None.
+    Расстояние считается до конца разрыва, если пачка после него, и до начала — если до."""
+    if len(starts) == 0:
+        return None
+    dist = np.where(e >= starts, phone[e] - phone[starts], phone[starts - 1] - phone[e])
+    j = np.argmin(np.abs(dist))
+    return starts[j] if abs(dist[j]) <= NEAR_S * 1e9 else None
+
+
+# ---------------------------------------------------------------------------
+# 4. Часы телефона: подводки, общие для обоих приборов
+# ---------------------------------------------------------------------------
+
+def same_step(t1, h1, t2, h2):
+    """Две ступени разных приборов — одна подводка телефона: в одно время и одной высоты."""
+    return abs(t1 - t2) <= NEAR_S * 1e9 and abs(h1 - h2) <= max(MATCH_MS * 1e6, 0.1 * abs(h1))
+
+
+def phone_corrections(refs):
+    """Подводки часов телефона за запись по опорным потокам приборов refs = {прибор: поток}.
+    Возвращает {прибор: [(номер опорной пачки, с которой подводка действует; высота, нс)]}
+    и сумму всех подводок записи, нс.
+
+    Ступень прибора — подводка телефона, если она далеко от разрывов связи этого прибора или у другого
+    прибора в то же время есть ступень той же высоты: часы двух датчиков одновременно на одно и то же
+    не прыгают. Подводка, видная обоим приборам, берётся один раз, со средней высотой."""
+    found = {}      # прибор → [(номер пачки, высота, время телефона, у разрыва ли)]
+    for dev, ref in refs.items():
+        b = ref["batches"]
+        at, height, _ = found_steps(b["phone_ns"], b["last_ns"])
+        starts = piece_starts(b)
+        found[dev] = [(e, h, b["phone_ns"][e], near_piece_start(b["phone_ns"], starts, e) is not None)
+                      for e, h in zip(at, height)]
+
+    events = []     # подводки: ({прибор: номер пачки}, высота, время)
+    taken = set()   # (прибор, номер ступени), уже вошедшие в подводку
+    for dev, steps in found.items():
+        for i, (e, h, t, at_gap) in enumerate(steps):
+            if (dev, i) in taken:
+                continue
+            where, heights = {dev: e}, [h]
+            for other, other_steps in found.items():
+                if other == dev:
+                    continue
+                for j, (e2, h2, t2, _) in enumerate(other_steps):
+                    if (other, j) not in taken and same_step(t, h, t2, h2):
+                        taken.add((other, j))
+                        where[other] = e2
+                        heights.append(h2)
+                        t = min(t, t2)
+                        break
+            if not at_gap or len(heights) > 1:
+                events.append((where, round(np.mean(heights)), t))
+
+    # Прибор, который в это время не писал (ещё не начал, уже закончил или был разрыв связи),
+    # получает подводку другого прибора по времени: с первой пачки, после которой все пачки пришли
+    # не раньше подводки. Если прибор писал, но ступени не увидел, подводка ему не переносится:
+    # значит, ступень у другого прибора — скорее всего, не от телефона
+    out = {}
+    for dev, ref in refs.items():
+        phone = ref["batches"]["phone_ns"]
+        later_min = np.minimum.accumulate(phone[::-1])[::-1]
+        out[dev] = []
+        for where, h, t in events:
+            if dev in where:
+                out[dev].append((where[dev], h))
+                continue
+            j = int(np.searchsorted(later_min, t))
+            recording = 0 < j < len(phone) and phone[j] - phone[j - 1] <= GAP_S * 1e9
+            if not recording:
+                out[dev].append((j, h))
+    return out, sum(h for _, h, _ in events)
+
+
+def phone_at_end(phone, corrections):
+    """Время прихода пачек на часах телефона в конце записи: к пачке прибавляются все подводки после неё."""
+    phone = phone.copy()
+    for start, height in corrections:
+        phone[:start] += height
+    return phone
+
+
+# ---------------------------------------------------------------------------
+# 5. Часы прибора и общая шкала
+# ---------------------------------------------------------------------------
 
 def envelope_line(clear_diff, last_ns):
     """Прямая по нижней огибающей разности без ступеней: phone = c + w·last"""
@@ -237,84 +407,115 @@ def envelope_line(clear_diff, last_ns):
     return c, w
 
 
-def real_rate(stream):
-    """Настоящая частота потока по часам датчика, Гц: отсчёты между соседними пачками / время между ними."""
-    b = stream["batches"]
-    n = b["n"][1:].astype(float)                    # отсчётов от последнего отсчёта прошлой пачки до последнего этой
-    dt = np.diff(b["last_ns"]) / 1e9                # с между ними
-    restart = (b["flags"][1:] & 1) == 1             # первая пачка после запуска потока
-
-    usable = ~restart & (dt > 0)
-    n, dt = n[usable], dt[usable]
-    normal = np.abs(n / dt / stream["nominal_fs"] - 1) < 0.2   # без пачек после потерь и остановок часов
-    return n[normal].sum() / dt[normal].sum()
-
-
-# ---------------------------------------------------------------------------
-# 4. Общая шкала
-# ---------------------------------------------------------------------------
-
-def device_clock(ref):
-    """Часы прибора по опорному потоку: время = c + w·ts + shift[пачки].
+def device_clock(ref, corrections):
+    """Часы прибора по опорному потоку: время = c + w·ts + shift[пачки], на часах телефона в конце записи.
     Возвращает c, w, last_ns опорных пачек и shift для каждой из них, нс."""
     b = ref["batches"]
-    phone = b["phone_ns"].astype(np.int64)
-    last = b["last_ns"].astype(np.int64)
+    phone = phone_at_end(b["phone_ns"], corrections)   # подводок телефона больше нет
+    last = b["last_ns"]
 
-    clear = stepless_offset(ref)
+    # Оставшиеся ступени — часы датчика. Они вычитаются, чтобы построить прямую, и возвращаются сдвигом:
+    # ступень у разрыва — всему куску после этого разрыва, остальные — с места ступени
+    at, height, clear = found_steps(phone, last)
     c, w = envelope_line(clear, last)
-    removed = (phone - last) - clear     # сколько вычтено из каждой пачки, нс
-
-    # Куски записи без разрывов связи. Ступени внутри куска — подводки часов телефона, они так и остаются вычтенными.
-    # Ступень на границе кусков — остановка часов датчика и уход за разрыв: её возвращаем через shift.
-    # Каждая вычтенная ступень относится к одному, ближайшему разрыву, если лежит от него не дальше
-    # SIDE · WINDOW_S: расстояние считается до конца разрыва, если ступень после него, и до начала — если до.
-    new_piece = (np.diff(phone) > GAP_S * 1e9) | ((b["flags"][1:] & 1) == 1)
-    starts = np.flatnonzero(new_piece) + 1                          # первая пачка каждого нового куска
+    starts = piece_starts(b)
     shift = np.zeros(len(phone), dtype=np.int64)
-    near = SIDE * WINDOW_S * 1e9
-    for e in np.flatnonzero(np.diff(removed)) + 1:                  # пачка, с которой вычтена ступень
-        if len(starts) == 0:
-            break
-        dist = np.where(e >= starts, phone[e] - phone[starts], phone[starts - 1] - phone[e]).astype(float)
-        j = np.argmin(np.abs(dist))
-        if abs(dist[j]) <= near:                                     # ступень у разрыва — часы датчика
-            shift[starts[j]:] += removed[e] - removed[e - 1]
-
-    # Шкала — часы телефона в конце записи, после последней подводки: приборы заканчивают запись вместе,
-    # поэтому у обоих она одна и та же
-    phone_corrections = removed[-1] - removed[0] - shift[-1]
-    shift += phone_corrections
+    for e, h in zip(at, height):
+        start = near_piece_start(phone, starts, e)
+        shift[e if start is None else start:] += h
     return c, w, last, shift
 
 
-def recording_dir(night):
-    """Папка записи по коду ночи из nights.yaml (путь там может быть и полным)."""
+def clock_epochs(last_ns):
+    """Номер эпохи часов датчика для каждой пачки. При перезагрузке прибора (например, от просадки
+    батарейки) часы откатываются назад — с этой пачки начинается новая эпоха."""
+    return np.r_[0, np.cumsum(np.diff(last_ns) < -1e9)]
+
+
+def common_times(s, ref, corrections):
+    """Время каждого отсчёта потока s в общей шкале, нс, и частота потока в этой шкале, Гц."""
+    c, w, ref_last, ref_shift = device_clock(ref, corrections)
+    ts = even_out(s)
+
+    # Опорная пачка отсчёта ищется по времени датчика внутри той же эпохи часов: после отката
+    # одно и то же время датчика встречается в записи дважды
+    epoch = np.repeat(clock_epochs(s["batches"]["last_ns"]), s["batches"]["n"])
+    ref_epoch = clock_epochs(ref_last)
+    if epoch[-1] != ref_epoch[-1]:
+        raise ValueError(f"откатов часов у потока {epoch[-1]}, а у опорного потока — {ref_epoch[-1]}")
+    k = np.empty(len(ts), dtype=np.int64)
+    for e in range(ref_epoch[-1] + 1):
+        ref_idx = np.flatnonzero(ref_epoch == e)
+        mine = epoch == e
+        j = np.searchsorted(ref_last[ref_idx], ts[mine])
+        k[mine] = ref_idx[np.clip(j, 0, len(ref_idx) - 1)]
+
+    # Отсчёт раньше первого отсчёта опорной пачки, с которой начинается кусок (в той же эпохе), —
+    # хвост прошлого куска: опорный поток там закончился чуть раньше
+    ref_ts = even_out(ref)
+    ref_first = ref_ts[np.cumsum(ref["batches"]["n"]) - ref["batches"]["n"]]
+    starts = piece_starts(ref["batches"])
+    tail = np.isin(k, starts) & (ts < ref_first[k])
+    tail[tail] &= ref_epoch[k[tail] - 1] == ref_epoch[k[tail]]
+    k[tail] -= 1
+
+    # c + w·ts + сдвиг; считается от первого отсчёта, чтобы не терять точность float на числах ~10¹⁸
+    t0 = round(c + w * ts[0])
+    t_ns = t0 + np.round(w * (ts - ts[0])).astype(np.int64) + ref_shift[k]
+    return t_ns, real_rate(s["batches"], s["nominal_fs"]) / w
+
+
+def recording_dirs(night):
+    """Папки записей ночи из nights.yaml (путь там может быть и полным)."""
     nights = yaml.safe_load(NIGHTS_FILE.read_text())["nights"]
-    row = next(r for r in nights if r["night"] == night)
-    return RECORDINGS / row["recordings"][0]
+    row = next((r for r in nights if r["night"] == night), None)
+    if row is None:
+        raise ValueError(f"ночи {night} нет в {NIGHTS_FILE}")
+    folders = [RECORDINGS / str(name) for name in row["recordings"]]
+    for folder in folders:
+        if not folder.is_dir():
+            raise FileNotFoundError(f"{night}: нет папки записи {folder} (имя папки в nights.yaml — в кавычках)")
+    return folders
 
 
 def load_stream(night, device, stream):
     """Отсчёты одного потока ночи в общей шкале.
     t_ns — время каждого отсчёта, нс; values — значения; columns — их названия;
     fs_hz — частота в секундах общей шкалы; gaps — разрывы (start_ns, end_ns)."""
-    rec = read_recording(recording_dir(night), streams={stream, REFERENCE[device]})[device]
-    s = rec[stream]
-    c, w, ref_last, ref_shift = device_clock(rec[REFERENCE[device]])
+    # Записи ночи по порядку; у каждой — нужный поток и опорные потоки всех приборов
+    recordings = []
+    for folder in recording_dirs(night):
+        rec = read_recording(folder, streams={stream, *REFERENCE.values()})
+        if device not in rec:
+            continue
+        refs = {d: rec[d][REFERENCE[d]] for d in rec if rec[d][REFERENCE[d]] is not None}
+        if rec[device][stream] is None or device not in refs:
+            raise ValueError(f"{night}: у {device} в {folder.name} нет файлов потока {stream} или {REFERENCE[device]}")
+        recordings.append((rec[device][stream], refs))
+    if not recordings:
+        raise ValueError(f"{night}: ни в одной записи нет прибора {device}")
+    recordings.sort(key=lambda r: r[1][device]["batches"]["phone_ns"][0])
 
-    # Время: c + w·ts + сдвиг той опорной пачки, в которую попадает отсчёт.
-    # Считается от первого отсчёта, чтобы не терять точность float на числах ~10¹⁸.
-    ts = s["ts_device_ns"]
-    k = np.clip(np.searchsorted(ref_last, ts), 0, len(ref_last) - 1)
-    t0 = int(round(c + w * ts[0]))
-    t_ns = t0 + np.round(w * (ts - ts[0])).astype(np.int64) + ref_shift[k]
+    # Каждая запись — на часах телефона в своём конце. Более ранние записи ещё сдвигаются на подводки
+    # телефона в более поздних, чтобы шкала была одна на всю ночь
+    corrections = [phone_corrections(refs) for _, refs in recordings]
+    total = [t for _, t in corrections]
+    later = [sum(total[i + 1:]) for i in range(len(total))]
 
-    fs_hz = real_rate(s) / w
-    i = np.flatnonzero(np.diff(t_ns) > 1.5 * 1e9 / fs_hz)   # шаг больше 1,5 обычного — разрыв
-    gaps = pd.DataFrame({"start_ns": t_ns[i], "end_ns": t_ns[i + 1]})
+    times, values, weighted_fs = [], [], 0.0
+    for (s, refs), (corr, _), add in zip(recordings, corrections, later):
+        t_ns, fs_hz = common_times(s, refs[device], corr[device])
+        times.append(t_ns + add)
+        values.append(s["values"])
+        weighted_fs += fs_hz * len(t_ns)
+    t_ns = np.concatenate(times)
+    fs_hz = weighted_fs / len(t_ns)
 
-    return {"t_ns": t_ns, "values": s["values"], "columns": s["columns"], "fs_hz": fs_hz, "gaps": gaps}
+    # Разрыв — шаг больше 1,5 обычного; несколько таких шагов подряд — один разрыв
+    long = np.diff(t_ns) > 1.5 * 1e9 / fs_hz
+    gap_first = np.flatnonzero(long & ~np.r_[False, long[:-1]])   # первый длинный шаг разрыва
+    gap_last = np.flatnonzero(long & ~np.r_[long[1:], False])     # последний
+    gaps = pd.DataFrame({"start_ns": t_ns[gap_first], "end_ns": t_ns[gap_last + 1]})
 
-
-
+    return {"t_ns": t_ns, "values": np.concatenate(values), "columns": recordings[0][0]["columns"],
+            "fs_hz": fs_hz, "gaps": gaps}
