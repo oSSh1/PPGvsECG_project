@@ -99,7 +99,7 @@ APP="build/dd/Build/Products/$CONFIG-iphoneos/VerityLogger.app"
 if xcrun devicectl device info lockState --device "$UDID" 2>/dev/null | grep -q "passcodeRequired: true"; then
     fail "iPhone заблокирован. Разблокируй его и запусти скрипт снова (сборка уже готова, второй раз — быстро)."
 fi
-echo "Устанавливаю на $NAME…"
+echo "Устанавливаю на ${NAME}…"
 xcrun devicectl device install app --device "$UDID" "$APP" > build/install.log 2>&1 \
     || fail "Установка не удалась, журнал: build/install.log"
 if xcrun devicectl device process launch --device "$UDID" "$BUNDLE_ID" > build/launch.log 2>&1; then

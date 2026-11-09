@@ -2,20 +2,28 @@ nights:                                              # список ночей; 
   - night: p1_n01                                    # код ночи: p<человек>_n<номер>, по нему ночь вызывают в коде
     person: p1                                       # код человека: p1…p5
     role: pilot                                      # для чего ночь: selection | confirmation | psg | pilot
-    recordings: ["30.10"]                         # папка записи: путь от папки репозитория polar/data/Recordings/<имя_файла>
+    recordings: ["30.10.2026"]                         # папка записи: путь от папки репозитория polar/data/Recordings/<имя_файла>
   - night: p1_n02                                           
     person: p1                                          
     role: pilot                                            
-    recordings: ["31.10"]
+    recordings: ["31.10.2026"]
   - night: p1_n03                                           
     person: p1                                          
     role: pilot                                            
-    recordings: ["1.11"]
+    recordings: ["01.11.2026"]
   - night: p1_n04                                           
     person: p1                                          
     role: pilot                                            
-    recordings: ["2.11"]    
+    recordings: ["02.11.2026"]    
   - night: p1_n05                                           
     person: p1                                          
     role: pilot                                            
-    recordings: ["3.11"]                                          
+    recordings: ["03.11.2026"]                                          
+  - night: p2_n01                                           
+    person: p2                                          
+    role: pilot                                            
+    recordings: ["06.11.2026"]  
+  - night: p2_n02                                           
+    person: p2                                          
+    role: pilot                                            
+    recordings: ["07.11.2026"]  
