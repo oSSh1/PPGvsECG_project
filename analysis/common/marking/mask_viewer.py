@@ -1,10 +1,11 @@
-"""The same two-color interface as local_viewer, driven by selected common-mask flags.
+"""The same two-color interface as local_viewer, driven by ALL boolean CSV masks.
 
 Run from project root:
     QT_QPA_PLATFORMTHEME=generic uv run --with pyqtgraph --with pyside6 \
         python -m analysis.common.marking.mask_viewer
 
-No CSV files are modified. Checked masks are combined using logical AND.
+No CSV files are modified. All boolean mask columns are discovered automatically.
+Checked masks are combined using logical AND; numeric diagnostic columns are ignored.
 """
 
 from __future__ import annotations
@@ -41,12 +42,29 @@ MASK_LABELS = {
     "ecg_present": "ECG есть",
     "ppg_present": "PPG есть",
     "gyro_present": "Гироскоп есть",
+    "verity_acc_present": "Акселерометр Verity есть",
+    "h10_acc_present": "Акселерометр H10 есть",
+    "motion_gyro_raw": "Гироскоп: движение",
+    "motion_gyro_guard": "Гироскоп: движение + окрестность",
+    "motion_verity_acc_raw": "Verity ACC: движение",
+    "motion_verity_acc_guard": "Verity ACC: движение + окрестность",
+    "motion_h10_acc_raw": "H10 ACC: движение",
+    "motion_h10_acc_guard": "H10 ACC: движение + окрестность",
     "motion_raw": "Движение (сырое)",
+    "motion_step3_merged": "Движение: шаг 3 (объединение)",
+    "motion_step4_expanded": "Движение: шаг 4 (расширение)",
+    "motion_step5_final": "Движение: шаг 5 (итог)",
     "motion_or_guard": "Движение + окрестность",
-    "rest": "Покой (без движения и окрестности)",
+    "motion_labels_known": "Метки движения известны",
+    "rest_raw": "Покой (сырой)",
+    "rest_step3": "Покой: шаг 3",
+    "rest_step4": "Покой: шаг 4",
+    "rest_step5": "Покой: шаг 5",
+    "rest": "Покой",
     "both_present": "ECG и PPG есть",
     "candidate": "Готовая candidate",
 }
+
 DEFAULT = ("candidate",)
 
 
@@ -63,15 +81,29 @@ def load_mask_csv(path: Path) -> tuple[pd.DataFrame, list[str]]:
     ends = df.end_ns.to_numpy()
     if np.any(ends <= starts) or np.any(starts[1:] != ends[:-1]):
         raise ValueError("Временные интервалы CSV должны идти подряд, без разрывов")
-    keys = [key for key in MASK_LABELS if key in df]
+    # Detect boolean masks from the CSV, not from a fixed allowlist.
+    # Numeric diagnostic columns (RMS, tilt, etc.) are not binary masks.
+    keys = []
+    for key in df.columns:
+        if key in ("start_ns", "end_ns", "night"):
+            continue
+        series = df[key]
+        if pd.api.types.is_bool_dtype(series):
+            keys.append(key)
+            continue
+        if pd.api.types.is_numeric_dtype(series):
+            # Only true binary numeric columns (0/1) count as masks.
+            if not series.isna().any() and series.isin([0, 1]).all():
+                df[key] = series.astype(bool)
+                keys.append(key)
+            continue
+        # String-backed boolean columns, common when exporting masks.
+        normalized = series.astype("string").str.strip().str.lower()
+        if not normalized.isna().any() and normalized.isin(("true", "false", "1", "0")).all():
+            df[key] = normalized.isin(("true", "1")).to_numpy(dtype=bool)
+            keys.append(key)
     if not keys:
-        raise ValueError("Не найдено ни одной известной булевой маски")
-    for key in keys:
-        if df[key].dtype != bool:
-            normalized = df[key].astype(str).str.strip().str.lower()
-            if not normalized.isin(("true", "false", "1", "0")).all():
-                raise ValueError(f"Колонка {key} содержит не булевы значения")
-            df[key] = normalized.isin(("true", "1"))
+        raise ValueError("В CSV не найдено булевых столбцов с масками")
     return df, keys
 
 
@@ -226,19 +258,20 @@ class LocalViewer(QtWidgets.QMainWindow):
         # The entire mask is represented by ONE red/green band, not separate lanes.
         # A green segment means every checked condition is True (logical AND).
         masks_box = QtWidgets.QGroupBox("Что должно быть True, чтобы участок стал зелёным?")
-        masks_layout = QtWidgets.QHBoxLayout(masks_box)
-        for key in self.mask_keys:
-            checkbox = QtWidgets.QCheckBox(MASK_LABELS[key])
-            checkbox.setToolTip(f"{key}: условие участвует в логическом И (AND)")
+        masks_layout = QtWidgets.QGridLayout(masks_box)
+        # Keep the list readable for v3 (24 masks) and future CSV versions.
+        columns = 4
+        for index, key in enumerate(self.mask_keys):
+            checkbox = QtWidgets.QCheckBox(MASK_LABELS.get(key, key))
+            checkbox.setToolTip(f"CSV: {key}\nTrue = условие выполняется; выбранные условия объединяются через И (AND)")
             checkbox.setChecked(key in DEFAULT)
             checkbox.toggled.connect(self._draw_labels)
             self.checkboxes[key] = checkbox
-            masks_layout.addWidget(checkbox)
-        masks_layout.addStretch(1)
-        # Allow narrower displays without hiding mask options.
+            masks_layout.addWidget(checkbox, index // columns, index % columns)
         mask_scroller = QtWidgets.QScrollArea()
         mask_scroller.setWidgetResizable(True)
-        mask_scroller.setFixedHeight(83)
+        mask_scroller.setMinimumHeight(145)
+        mask_scroller.setMaximumHeight(200)
         mask_scroller.setWidget(masks_box)
         layout.addWidget(mask_scroller)
 
