@@ -118,7 +118,6 @@ def gyro_motion(gyro: dict, seconds: np.ndarray, threshold_deg_s: float = 15.0,
                 guard_band_s: int = 10) -> tuple[np.ndarray, np.ndarray]:
     """Резервный расчёт по gyro Verity, если локальная разметка не передана.
 
-    Не утверждается, что этот алгоритм тождественен локальной версии от 7 ноября.
     Возвращает (raw_motion, exclusion_with_guard) на секундной сетке.
     """
     cols = gyro['columns']
@@ -164,7 +163,7 @@ def accelerometer_motion(acc: dict, seconds: np.ndarray, *,
     Изменение ускорения относительно локального среднего (динамика, mg) и
     изменение направления локального среднего за соседние секунды (градусы).
     Возвращает сырую посекундную маску, защищённую маску, RMS mg, угол deg.
-    Пороги — стартовые гипотезы, а НЕ валидированные границы артефактов.
+
     """
     from scipy.ndimage import uniform_filter1d
     if dynamic_threshold_mg <= 0 or tilt_threshold_deg <= 0 or baseline_s <= 0:
@@ -217,16 +216,16 @@ def accelerometer_motion(acc: dict, seconds: np.ndarray, *,
 
 def load_motion_csv(path: str | Path, seconds: np.ndarray, guard_band_s: int = 10,
                     already_guarded: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Читает интервалы Полины или CSV с одними интервалами движения.
+    """Читает интервалы или CSV с одними интервалами движения.
 
-    Формат Полины: night,start_ns,end_ns,label,... с метками
+    Формат : night,start_ns,end_ns,label,... с метками
     «движение» и «спокойствие»; интервалы должны быть смежными.
     Если столбца label нет, все строки считаются движением, а
     отсутствие строк за пределами размеченной области — неизвестным.
     Возвращает (motion, excluded, labels_known).
 
     По умолчанию считаем, что защитная зона уже включена во входные
-    метки (как в визуализации Полины). Не расширяем их второй раз.
+    метки (как в визуализации). Не расширяем их второй раз.
     """
     rows = pd.read_csv(path)
     if not {'start_ns', 'end_ns'}.issubset(rows.columns):
