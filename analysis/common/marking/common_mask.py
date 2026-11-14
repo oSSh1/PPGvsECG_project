@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import argparse
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
@@ -118,6 +120,7 @@ def gyro_motion(gyro: dict, seconds: np.ndarray, threshold_deg_s: float = 15.0,
                 guard_band_s: int = 10) -> tuple[np.ndarray, np.ndarray]:
     """Резервный расчёт по gyro Verity, если локальная разметка не передана.
 
+    Не утверждается, что этот алгоритм тождественен локальной версии от 7 ноября.
     Возвращает (raw_motion, exclusion_with_guard) на секундной сетке.
     """
     cols = gyro['columns']
@@ -163,7 +166,7 @@ def accelerometer_motion(acc: dict, seconds: np.ndarray, *,
     Изменение ускорения относительно локального среднего (динамика, mg) и
     изменение направления локального среднего за соседние секунды (градусы).
     Возвращает сырую посекундную маску, защищённую маску, RMS mg, угол deg.
-
+    Пороги — стартовые гипотезы, а НЕ валидированные границы артефактов.
     """
     from scipy.ndimage import uniform_filter1d
     if dynamic_threshold_mg <= 0 or tilt_threshold_deg <= 0 or baseline_s <= 0:
@@ -216,16 +219,16 @@ def accelerometer_motion(acc: dict, seconds: np.ndarray, *,
 
 def load_motion_csv(path: str | Path, seconds: np.ndarray, guard_band_s: int = 10,
                     already_guarded: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Читает интервалы или CSV с одними интервалами движения.
+    """Читает интервалы Полины или CSV с одними интервалами движения.
 
-    Формат : night,start_ns,end_ns,label,... с метками
+    Формат Полины: night,start_ns,end_ns,label,... с метками
     «движение» и «спокойствие»; интервалы должны быть смежными.
     Если столбца label нет, все строки считаются движением, а
     отсутствие строк за пределами размеченной области — неизвестным.
     Возвращает (motion, excluded, labels_known).
 
     По умолчанию считаем, что защитная зона уже включена во входные
-    метки (как в визуализации). Не расширяем их второй раз.
+    метки (как в визуализации Полины). Не расширяем их второй раз.
     """
     rows = pd.read_csv(path)
     if not {'start_ns', 'end_ns'}.issubset(rows.columns):
@@ -316,14 +319,15 @@ def load_motion_points_csv(path: str | Path, seconds: np.ndarray, gyro: dict, *,
 
 
 
-def load_sleep_window_csv(path: str | Path, seconds: np.ndarray) -> np.ndarray:
+def load_sleep_window_csv(path: str | Path | pd.DataFrame, seconds: np.ndarray) -> np.ndarray:
     """Маска периода сна по отметкам «Сон» и «Подъём» из events.csv.
 
     Если отметки нет, соответствующая граница не ограничивается.
     Наличие других записей в дневнике не меняет границ сна.
     True означает только попадание в дневниковое окно, не доказанный сон.
     """
-    events = pd.read_csv(path, dtype={'phone_unix_ns': 'string'})
+    events = (path.copy() if isinstance(path, pd.DataFrame) else
+              pd.read_csv(path, dtype={'phone_unix_ns': 'string'}))
     required = {'phone_unix_ns', 'label', 'details'}
     if not required.issubset(events.columns):
         raise ValueError(f'В events.csv отсутствуют столбцы: {required - set(events.columns)}')
@@ -346,6 +350,70 @@ def load_sleep_window_csv(path: str | Path, seconds: np.ndarray) -> np.ndarray:
     if end_ns is not None:
         mask &= (a + NS) <= end_ns
     return mask
+
+
+
+def discover_events(night: str, *, recordings_dir: str | Path = 'polar/data/Recordings',
+                    nights_yaml: str | Path = 'analysis/config/nights.yaml') -> pd.DataFrame | None:
+    """Автоматически находит дневники записей, связанных с ночью в nights.yaml.
+
+    Для каждой записи выбирается Verity/events.csv, если существует; иначе H10.
+    Поддерживаются распакованные папки и ZIP внутри Recordings. Сырые
+    физиологические потоки по-прежнему загружает отдельный load_stream().
+    """
+    import yaml
+
+    config_path = Path(nights_yaml)
+    if not config_path.is_file():
+        raise FileNotFoundError(f'Не найден конфиг ночей: {config_path}')
+    config = yaml.safe_load(config_path.read_text(encoding='utf-8')) or {}
+    nights = config.get('nights', [])
+    matches = [item for item in nights if str(item.get('night')) == night]
+    if len(matches) != 1:
+        raise ValueError(f'В {config_path} ожидается ровно одна ночь {night!r}, найдено {len(matches)}')
+    recording_names = matches[0].get('recordings') or []
+    if isinstance(recording_names, str):
+        recording_names = [recording_names]
+    if not recording_names:
+        raise ValueError(f'Для ночи {night!r} не заданы recordings')
+
+    root = Path(recordings_dir)
+    frames = []
+    for recording in recording_names:
+        name = Path(str(recording)).name
+        folder = root / name
+        found = False
+        for device in ('Verity', 'H10'):
+            event_path = folder / device / 'events.csv'
+            if event_path.is_file():
+                frames.append(pd.read_csv(event_path, dtype={'phone_unix_ns': 'string'}))
+                print(f'Дневник событий: {event_path}')
+                found = True
+                break
+        if found:
+            continue
+        # ZIP может лежать прямо в polar/data/Recordings; допускается суффикс (1).
+        zips = sorted(root.glob(name + '*.zip'))
+        if len(zips) > 1:
+            raise ValueError(f'Несколько ZIP для {name}: {zips}; неоднозначный выбор')
+        if zips:
+            with ZipFile(zips[0]) as archive:
+                paths = set(archive.namelist())
+                for device in ('Verity', 'H10'):
+                    member = f'{name}/{device}/events.csv'
+                    if member in paths:
+                        frames.append(pd.read_csv(BytesIO(archive.read(member)),
+                                                  dtype={'phone_unix_ns': 'string'}))
+                        print(f'Дневник событий: {zips[0]}::{member}')
+                        found = True
+                        break
+        if not found:
+            print(f'ПРЕДУПРЕЖДЕНИЕ: events.csv для {name} не найден; '
+                  'для этой записи нет дневниковых ограничений')
+    if not frames:
+        print('Дневников событий нет: sleep_window=True на всей записи')
+        return None
+    return pd.concat(frames, ignore_index=True)
 
 
 def mark_common(ecg: dict, ppg: dict, gyro: dict, *,
@@ -498,7 +566,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description='Общая маска ECG+PPG: Verity gyro+acc и H10 acc')
     parser.add_argument('--night', required=True)
     parser.add_argument('--events-csv',
-                        help='Путь к Verity/events.csv или H10/events.csv; если не указан, окно сна — вся запись')
+                        help='Явный CSV событий (переопределяет автоматический поиск по nights.yaml)')
     parser.add_argument('--out', help='Имя посекундного CSV (по умолчанию <night>_common_mask.csv)')
     parser.add_argument('--intervals-out', help='Имя CSV с итоговыми интервалами')
     parser.add_argument('--motion-csv', help='CSV интервалов гироскопа из локального алгоритма')
@@ -524,8 +592,10 @@ def main() -> None:
         print('ПРЕДУПРЕЖДЕНИЕ: CSV должен содержать исходное движение БЕЗ старой окрестности ±10 с. '
               'Если окрестность уже включена, её нельзя восстановить из CSV; '
               'для честного расчёта запускай без --motion-csv/--motion-points-csv.')
+    events_source = (args.events_csv if args.events_csv is not None
+                     else discover_events(args.night))
     df = mark_common(ecg, ppg, gyro, verity_acc=verity_acc, h10_acc=h10_acc,
-                     events_csv=args.events_csv,
+                     events_csv=events_source,
                      motion_intervals_csv=args.motion_csv, motion_points_csv=args.motion_points_csv,
                      motion_points_already_guarded=not args.motion_points_raw,
                      motion_intervals_already_guarded=not args.motion_intervals_raw,
