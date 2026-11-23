@@ -320,9 +320,14 @@ def load_motion_points_csv(path: str | Path, seconds: np.ndarray, gyro: dict, *,
 
 
 def load_sleep_window_csv(path: str | Path | pd.DataFrame, seconds: np.ndarray) -> np.ndarray:
-    """Маска периода сна по отметкам «Сон» и «Подъём» из events.csv.
+    """Маска периодов сна по отметкам «Сон» и «Подъём» из events.csv.
 
-    Если отметки нет, соответствующая граница не ограничивается.
+    Метки по времени переключают состояние: «Сон» включает окно, «Подъём»
+    выключает. Повторная одинаковая метка состояние не меняет. Если первая
+    метка — «Подъём», запись до неё считается сном; если «Сон» — не считается.
+    Одиночная отметка «Сон» открывает окно до конца записи, а одиночная
+    отметка «Подъём» закрывает окно, открытое с начала записи.
+    При отсутствии обеих отметок окно не ограничено.
     Наличие других записей в дневнике не меняет границ сна.
     True означает только попадание в дневниковое окно, не доказанный сон.
     """
@@ -333,22 +338,37 @@ def load_sleep_window_csv(path: str | Path | pd.DataFrame, seconds: np.ndarray) 
         raise ValueError(f'В events.csv отсутствуют столбцы: {required - set(events.columns)}')
     marks = events.loc[events['label'].astype(str).str.strip().str.casefold() == 'mark'].copy()
     marks['detail_norm'] = marks['details'].fillna('').astype(str).str.strip().str.casefold()
-    starts = marks.loc[marks['detail_norm'] == 'сон', 'phone_unix_ns']
-    ends = marks.loc[marks['detail_norm'] == 'подъём', 'phone_unix_ns']
-    if len(starts) > 1 or len(ends) > 1:
-        raise ValueError(f'Неоднозначные отметки: Сон={len(starts)}, Подъём={len(ends)}. '
-                         'Ожидается не больше одной отметки каждого типа.')
-    start_ns = int(starts.iloc[0]) if len(starts) else None
-    end_ns = int(ends.iloc[0]) if len(ends) else None
-    if start_ns is not None and end_ns is not None and start_ns >= end_ns:
-        raise ValueError('Отметка «Подъём» должна быть позже «Сон»')
+    marks = marks.loc[marks['detail_norm'].isin({'сон', 'подъём'}),
+                      ['phone_unix_ns', 'detail_norm']].copy()
+    if marks.empty:
+        return np.ones(len(seconds), dtype=bool)
+    marks['phone_unix_ns'] = pd.to_numeric(marks['phone_unix_ns'], errors='raise')
+    marks = marks.sort_values('phone_unix_ns', kind='stable').reset_index(drop=True)
+    if marks['phone_unix_ns'].duplicated().any():
+        conflicts = marks.groupby('phone_unix_ns')['detail_norm'].nunique()
+        if (conflicts > 1).any():
+            raise ValueError('В один момент указаны одновременно «Сон» и «Подъём»')
+    marks = marks.loc[marks['detail_norm'].ne(marks['detail_norm'].shift())]
+
     a = seconds * NS
-    mask = np.ones(len(seconds), dtype=bool)
-    # Включаем только целые секунды после отметки начала и до отметки конца.
-    if start_ns is not None:
-        mask &= a >= start_ns
-    if end_ns is not None:
-        mask &= (a + NS) <= end_ns
+    b = a + NS
+    mask = np.zeros(len(seconds), dtype=bool)
+    # До первой отметки считаем окно открытым только когда первая отметка —
+    # «Подъём». Затем каждая точная метка задаёт состояние до следующей.
+    first_detail = str(marks.iloc[0]['detail_norm'])
+    asleep = first_detail == 'подъём'
+    boundary = None
+    for row in marks.itertuples(index=False):
+        event_ns = int(row.phone_unix_ns)
+        if asleep:
+            complete = b <= event_ns
+            if boundary is not None:
+                complete &= a >= boundary
+            mask |= complete
+        asleep = row.detail_norm == 'сон'
+        boundary = event_ns
+    if asleep:
+        mask |= a >= int(boundary)
     return mask
 
 
