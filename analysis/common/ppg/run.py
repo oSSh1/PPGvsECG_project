@@ -1,6 +1,6 @@
 """Одна ночь Verity → времена ударов выбранного варианта ФПГ.
 
-CLI: uv run python -m analysis.common.ppg.run --night p1_n01 --rate-hz 44 --interpolation parabola
+CLI: uv run python -m analysis.common.ppg.run --night p1_n01 --rate-hz 44 --interpolation none
 Один вариант: process_ppg_night("p1_n01", channel="mean"). По умолчанию — best.
 Сетка В3: process_ppg_grid("p1_n01", rates_hz=(175, 44), interpolations=("none", "parabola")).
 Общая маска ночи: ppg_quality_intervals("p1_n01"), независимо от варианта.
@@ -12,6 +12,8 @@ from collections.abc import Iterable
 from functools import partial
 
 import numpy as np
+import pandas as pd
+import neurokit2 as nk
 import yaml
 from numpy.typing import NDArray
 
@@ -21,7 +23,12 @@ from analysis.common.ppg.channels import (
     channel_quality,
     detect_channel_modes,
 )
-from analysis.common.ppg.reference_core import detect_block
+from analysis.common.ppg.reference_core import (
+    BANDS_HZ,
+    FIDUCIALS,
+    detect_block,
+    ppg_cleaned,
+)
 from analysis.common.ppg.timing import (
     INTERPOLATIONS,
     NATIVE_HZ,
@@ -33,18 +40,117 @@ from analysis.common.ppg.timing import (
 )
 from analysis.common.sync.sync import ROOT, load_stream
 
-V0_STEPS = "maxd_0.5-8_175_parabola"
+V0_STEPS = "peak_0.5-8_175_none"
 V0_VARIANT = f"best_{V0_STEPS}"
 
 
-def ppg_quality_intervals(night: str) -> NDArray[np.int64] | None:
-    """Общие для вариантов участки хорошего ФПГ за ночь на шкале ЭКГ, в нс.
+def _define_quality_mask(stream: dict, cfg) -> pd.DataFrame:
+    t_ns = stream["t_ns"].to_numpy()
+    gaps = stream["gaps"]
+    fs_hz = stream["fs_hz"]
 
-    Пока критерии не реализованы, возвращает None (качество не оценивалось).
-    После оценки результат — массив (K, 2) интервалов [начало, конец);
-    пустой массив (0, 2) означает, что хороших участков не найдено.
+    band_hz = cfg["band_hz"]
+    template_similarity_min = cfg["template_similarity_min"]
+    beat_similarity_min = cfg["beat_similarity_min"]
+    quality_window_s = cfg["quality_window_s"]
+    min_beats = cfg.get("min_beats_per_window", 5)
+
+    ppg = ppg_cleaned(stream["values"].to_numpy(), fs_hz, band_hz)
+    assert len(ppg) == len(t_ns)
+
+    peak_times = process_v0(stream, cfg)
+
+    if len(t_ns) == 0:
+        return pd.DataFrame(columns=["start_ns", "end_ns", "quality"])
+
+    window_ns = int(round(quality_window_s * 1e9))
+    recording_end_ns = t_ns[-1] + int(round(1e9 / fs_hz))
+
+    start_ns = np.arange(t_ns[0], recording_end_ns, window_ns, dtype=np.int64)
+    end_ns = np.minimum(start_ns + window_ns, recording_end_ns)
+
+    quality = []
+
+    for start, end in zip(start_ns, end_ns):
+        if not gaps.empty and ((gaps["start_ns"] < end) & (gaps["end_ns"] > start)).any():
+            quality.append("Unacceptable")
+            continue
+
+        mask = (t_ns >= start) & (t_ns < end)
+        ppg_window = ppg[mask]
+        t_window = t_ns[mask]
+
+        if len(ppg_window) == 0:
+            quality.append("Unacceptable")
+            continue
+
+        lo, hi = peak_times.searchsorted([start, end])
+        window_peaks = peak_times[lo:hi]
+        if len(window_peaks) < min_beats:
+            quality.append("Unacceptable")
+            continue
+
+        peak_indices = np.array(
+            [np.argmin(np.abs(t_window - pt)) for pt in window_peaks], dtype=int
+        )
+        valid = np.abs(t_window[peak_indices] - window_peaks) < (1e9 / fs_hz)
+        peak_indices = np.unique(peak_indices[valid])
+        if peak_indices.size < min_beats:
+            quality.append("Unacceptable")
+            continue
+
+        quality_score = nk.ppg_quality(
+            ppg_window, peaks=peak_indices, sampling_rate=fs_hz, method="templatematch",
+        )
+        q = np.asarray(quality_score, dtype=float)
+        q = q[~np.isnan(q)]
+        if q.size == 0:
+            quality.append("Unacceptable")
+            continue
+
+        fraction = np.mean(q >= beat_similarity_min)
+        window_quality = "Acceptable" if fraction >= template_similarity_min else "Unacceptable"
+        quality.append(window_quality)
+
+    return pd.DataFrame({
+        "start_ns": start_ns, "end_ns": end_ns, "quality": quality,
+    })
+
+
+def _merge_intervals(
+    intervals: pd.DataFrame,
+) -> pd.DataFrame:
+    """Объединяет пересекающиеся и соседние интервалы."""
+    merged = []
+
+    for row in intervals.itertuples(index=False):
+        if merged and row.start_ns <= merged[-1][1]:
+            merged[-1] = (
+                merged[-1][0],
+                max(merged[-1][1], row.end_ns),
+            )
+        else:
+            merged.append((row.start_ns, row.end_ns))
+
+    return pd.DataFrame(merged, columns=["start_ns", "end_ns"])
+
+def ppg_quality_intervals(night: str) -> pd.DataFrame:
+    """ df участков с плохим качеством
     """
-    return None
+    stream = load_stream(night, "Verity", "ppg")
+    cfg = yaml.safe_load((ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8"))["ppg"]
+    
+    quality = _define_quality_mask(
+            stream,
+            cfg,
+        )
+    
+    intervals = quality.loc[
+        quality["quality"] == "Unacceptable",
+        ["start_ns", "end_ns"],
+    ].sort_values("start_ns")
+
+    return _merge_intervals(intervals)
 
 
 def _modes(channels):
@@ -79,7 +185,7 @@ def _process_grid(stream, cfg, modes, rates, methods, *, window_ns=None):
         cfg["rate_hz"],
         cfg["interpolation"],
         cfg["variant"],
-    ) != ("best", "maxd", [0.5, 8], 175, "parabola", V0_VARIANT):
+    ) != ("best", "peak", [0.5, 8], 175, "none", V0_VARIANT):
         raise ValueError("Для В3–В4 ожидаются базовые настройки v0")
     t_ns, values = np.asarray(stream["t_ns"]), np.asarray(stream["values"])
     columns, fs = list(stream["columns"]), float(stream["fs_hz"])
@@ -129,8 +235,8 @@ def _process_grid(stream, cfg, modes, rates, methods, *, window_ns=None):
 
 def process_v0(stream, cfg) -> NDArray[np.int64]:
     """Исходный v0 на уже загруженном потоке."""
-    return _process_grid(stream, cfg, ("best",), (175,), ("parabola",))[
-        "best", 175, "parabola"
+    return _process_grid(stream, cfg, ("best",), (175,), ("none",))[
+        "best", 175, "none"
     ]
 
 
@@ -142,7 +248,7 @@ def _grid_options(channels, rates_hz, interpolations):
     ):
         raise ValueError("rate_hz: ожидается целая номинальная частота от 25 до 175 Гц")
     if isinstance(interpolations, str):
-        raise TypeError("Для сетки передайте список методов, например ['parabola']")
+        raise TypeError("Для сетки передайте список методов, например ['none']")
     methods = tuple(dict.fromkeys(interpolations))
     if not methods or any(m not in INTERPOLATIONS for m in methods):
         raise ValueError(f"Интерполяция: выберите из {', '.join(INTERPOLATIONS)}")
@@ -161,7 +267,7 @@ def process_ppg_grid(
     используем те же кандидаты детектора. Детекция при разных частотах независима.
     """
     modes, rates, methods = _grid_options(channels, rates_hz, interpolations)
-    cfg = yaml.safe_load((ROOT / "analysis/config/v0.yaml").read_text())["ppg"]
+    cfg = yaml.safe_load((ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8"))["ppg"]
     return _process_grid(
         load_stream(night, "Verity", "ppg"), cfg, modes, rates, methods
     )
@@ -172,7 +278,7 @@ def process_ppg_variants(
     *,
     channels: Iterable[str] = CHANNEL_MODES,
     rate_hz: int = 175,
-    interpolation: str = "parabola",
+    interpolation: str = "none",
 ) -> dict[str, NDArray[np.int64]]:
     """Сравнить каналы при фиксированных частоте и интерполяции; ключ — канал."""
     grid = process_ppg_grid(
@@ -186,7 +292,7 @@ def process_ppg_night(
     *,
     channel: str = "best",
     rate_hz: int = 175,
-    interpolation: str = "parabola",
+    interpolation: str = "none",
 ) -> NDArray[np.int64]:
     """Времена найденных ударов по возрастанию: массив (N,), int64, нс на шкале ЭКГ."""
     grid = process_ppg_grid(
@@ -209,7 +315,7 @@ def main():
         help="номинальные частоты (25–175 Гц)",
     )
     parser.add_argument(
-        "--interpolation", nargs="+", choices=INTERPOLATIONS, default=["parabola"]
+        "--interpolation", nargs="+", choices=INTERPOLATIONS, default=["none"]
     )
     args = parser.parse_args()
     modes = CHANNEL_MODES if args.channel == "all" else (args.channel,)
