@@ -141,7 +141,11 @@ def _merge_intervals(
     intervals: pd.DataFrame,
     quality_window_s: float,
 ) -> pd.DataFrame:
-    """Объединяет пересекающиеся и соседние интервалы."""
+    """Объединяет плохие интервалы через промежутки до четырёх окон включительно.
+
+    Промежуток между ними тоже становится исключённым: при окне 16 с это
+    удаляет хорошие участки длительностью до 64 с между плохими участками.
+    """
     if intervals.empty:
         return pd.DataFrame(columns=["start_ns", "end_ns"], dtype=np.int64)
 
@@ -151,7 +155,7 @@ def _merge_intervals(
 
     merged = []
     for row in sorted_intervals.itertuples(index=False):
-        if merged and row.start_ns - merged[-1][1] <= 4*window_ns:
+        if merged and row.start_ns - merged[-1][1] <= 4 * window_ns:
             merged[-1] = (
                 merged[-1][0],
                 max(merged[-1][1], row.end_ns),
@@ -166,7 +170,9 @@ def ppg_quality_intervals(night: str) -> pd.DataFrame:
     """Общая маска ИСКЛЮЧЕНИЯ: участки плохого качества, независимо от варианта.
 
     DataFrame: start_ns, end_ns (int64), полуоткрытые интервалы на шкале ЭКГ.
-    Соседние интервалы объединены; пустая таблица означает отсутствие исключений.
+    Интервалы объединены через промежутки до 4 × quality_window_s включительно
+    (сейчас 64 с); эти промежутки тоже исключены. Пустая таблица означает
+    отсутствие исключений внутри записи, но не подтверждает наличие записи.
     Результат остаётся в памяти и не применяется к process_ppg_night автоматически.
     """
     stream = load_stream(night, "Verity", "ppg")
