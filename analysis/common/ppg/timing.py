@@ -1,4 +1,4 @@
-"""В3: частота детекции и независимое уточнение времени maxd."""
+"""В3: частота детекции и уточнение максимума, минимума или пересечения уровня."""
 
 from itertools import pairwise
 
@@ -18,8 +18,10 @@ def native_blocks(t_ns, fs_hz):
             f"v0 ожидает исходную запись около 175 Гц, получено {fs_hz} Гц"
         )
     t = np.asarray(t_ns)
-    if t.ndim != 1 or t.dtype != np.int64 or not len(t):
-        raise ValueError("Ожидается непустая одномерная шкала int64 в наносекундах")
+    if t.ndim != 1 or t.dtype != np.int64:
+        raise ValueError("Ожидается одномерная шкала int64 в наносекундах")
+    if not len(t):
+        return []
     dt = np.diff(t)
     if np.any(dt <= 0):
         raise ValueError("Метки load_stream должны строго возрастать")
@@ -80,7 +82,7 @@ def _spline_time_ns(t, feature, i):
     if not 2 <= i < len(feature) - 2:
         return None
     y = feature[i - 2 : i + 3]
-    if not (y[2] > y[1] and y[2] > y[3]):
+    if not (np.isfinite(y).all() and y[2] > y[1] and y[2] > y[3]):
         return None
     x = (t[i - 2 : i + 3] - t[i]) * 1e-9
     spline = CubicSpline(x, y)
@@ -91,31 +93,113 @@ def _spline_time_ns(t, feature, i):
     return int(t[i]) + round(float(peaks[np.argmax(spline(peaks))]) * 1e9)
 
 
-def _upsampled_times(t, feature, indices):
-    """Уточнение на сетке 8×: локально повышаем частоту производной вокруг maxd."""
+def _crossing_time_ns(t, feature, i, level, method):
+    """Уточнить midpoint: восходящее пересечение уровня между i−1 и i.
+
+    parabola интерполирует три точки квадратичным полиномом, spline — пять
+    кубическим сплайном. В обоих случаях ищется корень, а не вершина.
+    """
+    radius = 1 if method == "parabola" else 2
+    if not radius <= i < len(feature) - radius:
+        return None
+    if not feature[i - 1] < level <= feature[i]:
+        return None
+    x = (t[i - radius : i + radius + 1] - t[i]) * 1e-9
+    y = feature[i - radius : i + radius + 1] - level
+    if not np.isfinite(y).all():
+        return None
+    if method == "parabola":
+        left, right = x[0], x[2]
+        slope_left = (y[0] - y[1]) / left
+        slope_right = (y[2] - y[1]) / right
+        a = (slope_right - slope_left) / (right - left)
+        b = slope_left - a * left
+        roots = np.roots([a, b, y[1]])
+        roots = roots[np.isreal(roots)].real
+        roots = roots[2 * a * roots + b > 0]
+    else:
+        spline = CubicSpline(x, y)
+        roots = spline.roots(extrapolate=False)
+        roots = roots[spline(roots, 1) > 0]
+    roots = roots[(roots >= x[radius - 1]) & (roots <= 0)]
+    if not len(roots):
+        return None
+    linear = x[radius - 1] * y[radius] / (y[radius] - y[radius - 1])
+    root = roots[np.argmin(np.abs(roots - linear))]
+    return int(t[i]) + round(float(root) * 1e9)
+
+
+def _upsampled_times(t, feature, indices, levels=None):
+    """Сетка 8×: локальный максимум или первое пересечение уровня снизу."""
     factor, radius = 8, 12  # окно шире полудлины интерполяционного фильтра (10)
-    indices = indices[(indices >= radius) & (indices < len(feature) - radius)]
-    result = []
-    for start in range(0, len(indices), 512):
-        centers = indices[start : start + 512]
+    result = t[indices].copy()
+    valid = np.flatnonzero((indices >= radius) & (indices < len(feature) - radius))
+    centers = indices[valid]
+    if levels is None:
+        local_max = (feature[centers] > feature[centers - 1]) & (
+            feature[centers] > feature[centers + 1]
+        )
+        valid = valid[local_max]
+    else:
+        crossing = (feature[centers - 1] < levels[valid]) & (
+            levels[valid] <= feature[centers]
+        )
+        valid = valid[crossing]
+    for start in range(0, len(valid), 512):
+        positions = valid[start : start + 512]
+        centers = indices[positions]
         windows = feature[centers[:, None] + np.arange(-radius, radius + 1)]
         dense = resample_poly(
             windows - windows[:, radius, None], factor, 1, axis=1, padtype="line"
         )
         middle = radius * factor
-        phase = dense[:, middle - factor : middle + factor + 1].argmax(axis=1) - factor
+        if levels is None:
+            phase = (
+                dense[:, middle - factor : middle + factor + 1].argmax(axis=1) - factor
+            )
+        else:
+            crossing = dense[:, middle - factor : middle + 1]
+            crossing = crossing + windows[:, radius, None] - levels[positions, None]
+            bracketed = (crossing[:, 0] <= 0) & (crossing[:, -1] >= 0)
+            phase = (crossing[bracketed] >= 0).argmax(axis=1) - factor
+            positions, centers = positions[bracketed], centers[bracketed]
         left = centers + phase // factor
         rem = phase % factor
-        result.append(t[left] + ((t[left + 1] - t[left]) * rem + factor // 2) // factor)
-    return np.concatenate(result) if result else np.empty(0, dtype=np.int64)
+        result[positions] = (
+            t[left] + ((t[left + 1] - t[left]) * rem + factor // 2) // factor
+        )
+    return result
 
 
-def refine_times(t, feature, indices, method):
-    """Меняется только положение метки; все методы получают одни кандидаты."""
+def refine_times(t, feature, indices, method, *, levels=None):
+    """Меняется только положение метки; все методы получают одни кандидаты.
+
+    Если уточнение невозможно (край, плато), остаётся время исходного отсчёта.
+    Выбор интерполяции сам по себе не удаляет найденные детектором удары.
+    По умолчанию ищется максимум feature (производная для maxd, волна для
+    peak, отрицание волны для onset). levels задаёт уровни midpoint по ударам.
+    """
+    if method not in INTERPOLATIONS:
+        raise ValueError(f"Интерполяция: выберите из {', '.join(INTERPOLATIONS)}")
+    t = np.asarray(t, dtype=np.int64)
+    feature = np.asarray(feature, dtype=float)
+    indices = np.asarray(indices, dtype=np.intp)
+    if levels is not None:
+        levels = np.asarray(levels, dtype=float)
+        if levels.shape != indices.shape:
+            raise ValueError("Для midpoint нужен один уровень на каждую отметку")
     if method == "none":
         return t[indices]
     if method == "upsample":
-        return _upsampled_times(t, feature, indices)
+        return _upsampled_times(t, feature, indices, levels)
     refine = {"parabola": parabola_time_ns, "spline": _spline_time_ns}[method]
-    times = (refine(t, feature, i) for i in indices)
-    return np.fromiter((v for v in times if v is not None), dtype=np.int64)
+    result = t[indices].copy()
+    for k, i in enumerate(indices):
+        refined = (
+            refine(t, feature, i)
+            if levels is None
+            else _crossing_time_ns(t, feature, i, levels[k], method)
+        )
+        if refined is not None:
+            result[k] = refined
+    return result

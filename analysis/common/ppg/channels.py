@@ -21,6 +21,7 @@ class ChannelQuality(NamedTuple):
 def channel_quality(signals, blocks, fs_hz):
     """Доля мощности вокруг пика (0,5–3 Гц, ±0,13 Гц) в полосе 0,3–8 Гц.
     Полные неперекрывающиеся окна; равные оценки разрешаются по номеру канала.
+    Если полных окон нет, оценки нулевые: ch0 для best, равные веса для snr.
     """
     width = round(SCORE_WINDOW_S * fs_hz)
     scores = []
@@ -49,9 +50,9 @@ def channel_quality(signals, blocks, fs_hz):
                     peak, total, out=np.zeros_like(peak), where=valid
                 )
         scores.append(rows)
-    all_windows = np.concatenate(scores)
+    all_windows = np.concatenate(scores) if scores else np.empty((0, len(CHANNELS)))
     if not len(all_windows):
-        raise ValueError("Для оценки каналов нужен непрерывный фрагмент длиной 16 с")
+        return ChannelQuality(width, scores, np.zeros(len(CHANNELS)))
     return ChannelQuality(width, scores, np.median(all_windows, axis=0))
 
 

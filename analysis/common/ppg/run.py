@@ -3,7 +3,8 @@
 CLI: uv run python -m analysis.common.ppg.run --night p1_n01 --rate-hz 44 --interpolation none
 Один вариант: process_ppg_night("p1_n01", channel="mean"). По умолчанию — best.
 Сетка В3: process_ppg_grid("p1_n01", rates_hz=(175, 44), interpolations=("none", "parabola")).
-Общая маска ночи: ppg_quality_intervals("p1_n01"), независимо от варианта.
+Шаги: выбор каналов → частота → фильтр/волны/опорная точка → уточнение → median.
+Маска исключения: ppg_quality_intervals("p1_n01"), независимо от варианта.
 Python возвращает массивы в память, CLI выводит число ударов для каждого варианта.
 """
 
@@ -11,9 +12,9 @@ import argparse
 from collections.abc import Iterable
 from functools import partial
 
+import neurokit2 as nk
 import numpy as np
 import pandas as pd
-import neurokit2 as nk
 import yaml
 from numpy.typing import NDArray
 
@@ -26,8 +27,9 @@ from analysis.common.ppg.channels import (
 from analysis.common.ppg.reference_core import (
     BANDS_HZ,
     FIDUCIALS,
-    detect_block,
-    ppg_cleaned,
+    detect_waves,
+    locate_points,
+    prepare_block,
 )
 from analysis.common.ppg.timing import (
     INTERPOLATIONS,
@@ -40,81 +42,99 @@ from analysis.common.ppg.timing import (
 )
 from analysis.common.sync.sync import ROOT, load_stream
 
-V0_STEPS = "peak_0.5-8_175_none"
-V0_VARIANT = f"best_{V0_STEPS}"
+VariantKey = tuple[str, int, str, tuple[float, float], str]
+
+
+def _stream_arrays(stream):
+    """Массивы load_stream; ambient не участвует в обработке ФПГ."""
+    t_ns, values = np.asarray(stream["t_ns"]), np.asarray(stream["values"])
+    columns, fs = list(stream["columns"]), float(stream["fs_hz"])
+    if values.shape != (len(t_ns), len(columns)):
+        raise ValueError(
+            "Размер массива отсчётов не соответствует времени и списку каналов"
+        )
+    if any(name not in columns for name in CHANNELS):
+        raise ValueError(f"Ожидаются три оптических канала: {CHANNELS}")
+    signals = [values[:, columns.index(name)] for name in CHANNELS]
+    return t_ns, signals, fs, native_blocks(t_ns, fs)
 
 
 def _define_quality_mask(stream: dict, cfg) -> pd.DataFrame:
-    t_ns = stream["t_ns"].to_numpy()
-    gaps = stream["gaps"]
-    fs_hz = stream["fs_hz"]
+    """Общая оценка форм волн: best на исходной частоте, по систолическим пикам.
 
-    band_hz = cfg["band_hz"]
-    template_similarity_min = cfg["template_similarity_min"]
-    beat_similarity_min = cfg["beat_similarity_min"]
+    Фильтрация и детекция идут внутри непрерывных блоков. Окно, пересекающее
+    разрыв, и неполное последнее окно непригодны. Выбор maxd/интерполяции
+    экспериментального конвейера не меняет эту маску.
+    """
+    t_ns, signals, fs_hz, blocks = _stream_arrays(stream)
     quality_window_s = cfg["quality_window_s"]
+    beat_similarity_min = cfg["beat_similarity_min"]
+    template_similarity_min = cfg["template_similarity_min"]
     min_beats = cfg.get("min_beats_per_window", 5)
-
-    ppg = ppg_cleaned(stream["values"].to_numpy(), fs_hz, band_hz)
-    assert len(ppg) == len(t_ns)
-
-    peak_times = process_v0(stream, cfg)
+    if not np.isfinite(quality_window_s) or quality_window_s <= 0:
+        raise ValueError("Окно качества должно быть положительным")
+    if not (0 <= beat_similarity_min <= 1 and 0 <= template_similarity_min <= 1):
+        raise ValueError("Пороги сходства должны быть от 0 до 1")
+    if min_beats < 3:
+        raise ValueError("Для шаблона нужны минимум три удара")
 
     if len(t_ns) == 0:
-        return pd.DataFrame(columns=["start_ns", "end_ns", "quality"])
+        return pd.DataFrame(
+            {
+                "start_ns": np.empty(0, dtype=np.int64),
+                "end_ns": np.empty(0, dtype=np.int64),
+                "quality": np.empty(0, dtype=object),
+            }
+        )
 
-    window_ns = int(round(quality_window_s * 1e9))
-    recording_end_ns = t_ns[-1] + int(round(1e9 / fs_hz))
-
+    window_ns = round(quality_window_s * 1e9)
+    recording_end_ns = t_ns[-1] + round(1e9 / fs_hz)
     start_ns = np.arange(t_ns[0], recording_end_ns, window_ns, dtype=np.int64)
     end_ns = np.minimum(start_ns + window_ns, recording_end_ns)
+    quality = np.full(len(start_ns), "Unacceptable", dtype=object)
 
-    quality = []
-
-    for start, end in zip(start_ns, end_ns):
-        if not gaps.empty and ((gaps["start_ns"] < end) & (gaps["end_ns"] > start)).any():
-            quality.append("Unacceptable")
-            continue
-
-        mask = (t_ns >= start) & (t_ns < end)
-        ppg_window = ppg[mask]
-        t_window = t_ns[mask]
-
-        if len(ppg_window) == 0:
-            quality.append("Unacceptable")
-            continue
-
-        lo, hi = peak_times.searchsorted([start, end])
-        window_peaks = peak_times[lo:hi]
-        if len(window_peaks) < min_beats:
-            quality.append("Unacceptable")
-            continue
-
-        peak_indices = np.array(
-            [np.argmin(np.abs(t_window - pt)) for pt in window_peaks], dtype=int
+    scores = channel_quality(signals, blocks, fs_hz)
+    signal = signals[int(np.argmax(scores.night))]
+    for block in blocks:
+        t = t_ns[block]
+        wave, peaks = detect_waves(
+            signal[block], fs_hz, cfg["band_hz"], cfg["detector_refractory_s"]
         )
-        valid = np.abs(t_window[peak_indices] - window_peaks) < (1e9 / fs_hz)
-        peak_indices = np.unique(peak_indices[valid])
-        if peak_indices.size < min_beats:
-            quality.append("Unacceptable")
+        if not len(peaks):
             continue
+        first = start_ns.searchsorted(t[0])
+        stop = end_ns.searchsorted(t[-1] + round(1e9 / fs_hz), side="right")
+        for k in range(first, stop):
+            if end_ns[k] - start_ns[k] != window_ns:
+                continue
+            lo, hi = t.searchsorted([start_ns[k], end_ns[k]])
+            left, right = peaks.searchsorted([lo, hi])
+            indices = peaks[left:right] - lo
+            if len(indices) < min_beats:
+                continue
+            q = np.asarray(
+                nk.ppg_quality(
+                    wave[lo:hi],
+                    peaks=indices,
+                    sampling_rate=fs_hz,
+                    method="templatematch",
+                ),
+                dtype=float,
+            )
+            # NeuroKit возвращает оценку каждого отсчёта; порог в конфиге
+            # относится к доле УДАРОВ, поэтому берём оценки в их пиках.
+            q = q[indices]
+            fraction = np.mean(np.isfinite(q) & (q >= beat_similarity_min))
+            if fraction >= template_similarity_min:
+                quality[k] = "Acceptable"
 
-        quality_score = nk.ppg_quality(
-            ppg_window, peaks=peak_indices, sampling_rate=fs_hz, method="templatematch",
-        )
-        q = np.asarray(quality_score, dtype=float)
-        q = q[~np.isnan(q)]
-        if q.size == 0:
-            quality.append("Unacceptable")
-            continue
-
-        fraction = np.mean(q >= beat_similarity_min)
-        window_quality = "Acceptable" if fraction >= template_similarity_min else "Unacceptable"
-        quality.append(window_quality)
-
-    return pd.DataFrame({
-        "start_ns": start_ns, "end_ns": end_ns, "quality": quality,
-    })
+    return pd.DataFrame(
+        {
+            "start_ns": start_ns,
+            "end_ns": end_ns,
+            "quality": quality,
+        }
+    )
 
 
 def _merge_intervals(
@@ -132,19 +152,26 @@ def _merge_intervals(
         else:
             merged.append((row.start_ns, row.end_ns))
 
-    return pd.DataFrame(merged, columns=["start_ns", "end_ns"])
+    return pd.DataFrame(merged, columns=["start_ns", "end_ns"], dtype=np.int64)
+
 
 def ppg_quality_intervals(night: str) -> pd.DataFrame:
-    """ df участков с плохим качеством
+    """Общая маска ИСКЛЮЧЕНИЯ: участки плохого качества, независимо от варианта.
+
+    DataFrame: start_ns, end_ns (int64), полуоткрытые интервалы на шкале ЭКГ.
+    Соседние интервалы объединены; пустая таблица означает отсутствие исключений.
+    Результат остаётся в памяти и не применяется к process_ppg_night автоматически.
     """
     stream = load_stream(night, "Verity", "ppg")
-    cfg = yaml.safe_load((ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8"))["ppg"]
-    
+    cfg = yaml.safe_load(
+        (ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8")
+    )["ppg"]
+
     quality = _define_quality_mask(
-            stream,
-            cfg,
-        )
-    
+        stream,
+        cfg,
+    )
+
     intervals = quality.loc[
         quality["quality"] == "Unacceptable",
         ["start_ns", "end_ns"],
@@ -166,42 +193,45 @@ def _modes(channels):
     return modes
 
 
-def _beat_times(t, signal, *, fs, cfg, rate, methods):
+def _beat_times(t, signal, *, fs, cfg, rate, methods, bands, fiducials):
     if len(signal) < 3 or signal.max() == signal.min():
-        return {method: np.empty(0, dtype=np.int64) for method in methods}
+        return {
+            (band, fiducial, method): np.empty(0, dtype=np.int64)
+            for band in bands
+            for fiducial in fiducials
+            for method in methods
+        }
     signal = at_rate(signal, rate, len(t))
-    feature, indices = detect_block(
-        t, signal, fs, cfg["band_hz"], cfg["detector_refractory_s"]
+    result = {}
+    for band in bands:
+        # Прореживание общее для полос, фильтр и волны — общие для точек В1.
+        waves = prepare_block(t, signal, fs, band, cfg["detector_refractory_s"])
+        for fiducial in fiducials:
+            points = locate_points(waves, fiducial)
+            for method in methods:
+                result[band, fiducial, method] = refine_times(
+                    t, points.feature, points.indices, method, levels=points.levels
+                )
+    return result
+
+
+def _process_grid(
+    stream, cfg, modes, rates, methods, *, bands=None, fiducials=None, window_ns=None
+):
+    bands, fiducials = _reference_options(
+        (cfg["band_hz"],) if bands is None else bands,
+        (cfg["fiducial"],) if fiducials is None else fiducials,
     )
-    indices = np.asarray(indices, dtype=np.intp)
-    return {method: refine_times(t, feature, indices, method) for method in methods}
-
-
-def _process_grid(stream, cfg, modes, rates, methods, *, window_ns=None):
-    if (
-        cfg["channels"],
-        cfg["fiducial"],
-        cfg["band_hz"],
-        cfg["rate_hz"],
-        cfg["interpolation"],
-        cfg["variant"],
-    ) != ("best", "peak", [0.5, 8], 175, "none", V0_VARIANT):
-        raise ValueError("Для В3–В4 ожидаются базовые настройки v0")
-    t_ns, values = np.asarray(stream["t_ns"]), np.asarray(stream["values"])
-    columns, fs = list(stream["columns"]), float(stream["fs_hz"])
-    if values.shape != (len(t_ns), len(columns)):
-        raise ValueError(
-            "Размер массива отсчётов не соответствует времени и списку каналов"
-        )
-    signals = [values[:, columns.index(name)] for name in CHANNELS]
-    blocks = native_blocks(t_ns, fs)
+    t_ns, signals, fs, blocks = _stream_arrays(stream)
     needs_quality = any(m in ("best", "best_window", "snr") for m in modes)
     quality = channel_quality(signals, blocks, fs) if needs_quality else None
     parts = {
-        (mode, rate, method): []
+        (mode, rate, method, band, fiducial): []
         for mode in modes
         for rate in rates
         for method in methods
+        for band in bands
+        for fiducial in fiducials
     }
     for k, block in enumerate(blocks):
         # Для просмотра фрагмента обрабатываем целиком затронутые блоки:
@@ -220,13 +250,15 @@ def _process_grid(stream, cfg, modes, rates, methods, *, window_ns=None):
                 cfg=cfg,
                 rate=rate,
                 methods=methods,
+                bands=bands,
+                fiducials=fiducials,
             )
             for mode, by_method in detect_channel_modes(raw, modes, quality, k, detect):
-                for method, times in by_method.items():
+                for (band, fiducial, method), times in by_method.items():
                     if window_ns is not None:
                         lo, hi = times.searchsorted(window_ns)
                         times = times[lo:hi]
-                    parts[mode, rate, method].append(times)
+                    parts[mode, rate, method, band, fiducial].append(times)
     return {
         key: np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int64)
         for key, chunks in parts.items()
@@ -234,10 +266,11 @@ def _process_grid(stream, cfg, modes, rates, methods, *, window_ns=None):
 
 
 def process_v0(stream, cfg) -> NDArray[np.int64]:
-    """Исходный v0 на уже загруженном потоке."""
-    return _process_grid(stream, cfg, ("best",), (175,), ("none",))[
-        "best", 175, "none"
-    ]
+    """Вариант из v0.yaml на уже загруженном потоке."""
+    modes, rates, methods = _grid_options(
+        (cfg["channels"],), (cfg["rate_hz"],), (cfg["interpolation"],)
+    )
+    return next(iter(_process_grid(stream, cfg, modes, rates, methods).values()))
 
 
 def _grid_options(channels, rates_hz, interpolations):
@@ -255,21 +288,50 @@ def _grid_options(channels, rates_hz, interpolations):
     return modes, rates, methods
 
 
+def _reference_options(bands_hz, fiducials):
+    try:
+        bands = tuple(dict.fromkeys(tuple(b) for b in bands_hz))
+    except TypeError as exc:
+        raise ValueError("bands_hz: нужен список пар, например [(0.5, 8)]") from exc
+    if not bands or any(b not in BANDS_HZ for b in bands):
+        raise ValueError(f"band_hz: выберите полосу из {BANDS_HZ}")
+    if isinstance(fiducials, str):
+        raise TypeError("Для сетки передайте список точек, например ['maxd']")
+    points = tuple(dict.fromkeys(fiducials))
+    if not points or any(p not in FIDUCIALS for p in points):
+        raise ValueError(f"fiducial: выберите из {FIDUCIALS}")
+    return bands, points
+
+
 def process_ppg_grid(
     night: str,
     *,
     channels: Iterable[str] = ("best",),
     rates_hz: Iterable[int] = STUDY_RATES,
     interpolations: Iterable[str] = INTERPOLATIONS,
-) -> dict[tuple[str, int, str], NDArray[np.int64]]:
-    """Одна загрузка ночи. Ключ результата: (канал, номинальная частота, интерполяция).
+    bands_hz: Iterable[tuple[float, float]] = ((0.5, 8),),
+    fiducials: Iterable[str] = ("maxd",),
+) -> dict[VariantKey, NDArray[np.int64]]:
+    """Одна загрузка ночи, все сочетания В1–В4.
+
+    Ключ: (channel, rate_hz, interpolation, band_hz, fiducial).
+    Для всех В2–В1 передайте bands_hz=BANDS_HZ, fiducials=FIDUCIALS.
     Качество каналов фиксируется на исходной записи. При смене интерполяции
     используем те же кандидаты детектора. Детекция при разных частотах независима.
     """
     modes, rates, methods = _grid_options(channels, rates_hz, interpolations)
-    cfg = yaml.safe_load((ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8"))["ppg"]
+    bands, points = _reference_options(bands_hz, fiducials)
+    cfg = yaml.safe_load(
+        (ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8")
+    )["ppg"]
     return _process_grid(
-        load_stream(night, "Verity", "ppg"), cfg, modes, rates, methods
+        load_stream(night, "Verity", "ppg"),
+        cfg,
+        modes,
+        rates,
+        methods,
+        bands=bands,
+        fiducials=points,
     )
 
 
@@ -279,12 +341,19 @@ def process_ppg_variants(
     channels: Iterable[str] = CHANNEL_MODES,
     rate_hz: int = 175,
     interpolation: str = "none",
+    band_hz: tuple[float, float] = (0.5, 8),
+    fiducial: str = "maxd",
 ) -> dict[str, NDArray[np.int64]]:
     """Сравнить каналы при фиксированных частоте и интерполяции; ключ — канал."""
     grid = process_ppg_grid(
-        night, channels=channels, rates_hz=(rate_hz,), interpolations=(interpolation,)
+        night,
+        channels=channels,
+        rates_hz=(rate_hz,),
+        interpolations=(interpolation,),
+        bands_hz=(band_hz,),
+        fiducials=(fiducial,),
     )
-    return {channel: result for (channel, _, _), result in grid.items()}
+    return {key[0]: result for key, result in grid.items()}
 
 
 def process_ppg_night(
@@ -293,12 +362,26 @@ def process_ppg_night(
     channel: str = "best",
     rate_hz: int = 175,
     interpolation: str = "none",
+    band_hz: tuple[float, float] = (0.5, 8),
+    fiducial: str = "maxd",
 ) -> NDArray[np.int64]:
-    """Времена найденных ударов по возрастанию: массив (N,), int64, нс на шкале ЭКГ."""
+    """Времена выбранной опорной точки: массив (N,), int64, нс на шкале ЭКГ.
+
+    rate_hz задаёт прореживание ДО фильтра/детектора; interpolation уточняет
+    выбранную точку ПОСЛЕ детектора. 175 сохраняет исходную сетку.
+    maxd — максимум производной; peak — вершина волны; onset — минимум;
+    midpoint — первое пересечение половины высоты переднего фронта.
+    Качество оценивается отдельно; здесь удары по маске не отбрасываются.
+    """
     grid = process_ppg_grid(
-        night, channels=(channel,), rates_hz=(rate_hz,), interpolations=(interpolation,)
+        night,
+        channels=(channel,),
+        rates_hz=(rate_hz,),
+        interpolations=(interpolation,),
+        bands_hz=(band_hz,),
+        fiducials=(fiducial,),
     )
-    return grid[channel, rate_hz, interpolation]
+    return next(iter(grid.values()))
 
 
 def main():
@@ -317,6 +400,15 @@ def main():
     parser.add_argument(
         "--interpolation", nargs="+", choices=INTERPOLATIONS, default=["none"]
     )
+    parser.add_argument(
+        "--band-hz",
+        nargs=2,
+        type=float,
+        action="append",
+        metavar=("LOW", "HIGH"),
+        help="полоса, например --band-hz 0.3 4; можно повторить",
+    )
+    parser.add_argument("--fiducial", nargs="+", choices=FIDUCIALS, default=["maxd"])
     args = parser.parse_args()
     modes = CHANNEL_MODES if args.channel == "all" else (args.channel,)
     grid = process_ppg_grid(
@@ -324,10 +416,12 @@ def main():
         channels=modes,
         rates_hz=args.rate_hz,
         interpolations=args.interpolation,
+        bands_hz=args.band_hz or ((0.5, 8),),
+        fiducials=args.fiducial,
     )
-    for (channel, rate, method), beat_times_ns in grid.items():
+    for (channel, rate, method, band, fiducial), beat_times_ns in grid.items():
         print(
-            f"{args.night}: {channel}, {rate} Гц, {method} — ударов: {len(beat_times_ns)}"
+            f"{args.night}: {channel}, {rate} Гц, {method}, {band} Гц, {fiducial} — ударов: {len(beat_times_ns)}"
         )
 
 
