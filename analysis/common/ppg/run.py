@@ -139,12 +139,19 @@ def _define_quality_mask(stream: dict, cfg) -> pd.DataFrame:
 
 def _merge_intervals(
     intervals: pd.DataFrame,
+    quality_window_s: float,
 ) -> pd.DataFrame:
     """Объединяет пересекающиеся и соседние интервалы."""
-    merged = []
+    if intervals.empty:
+        return pd.DataFrame(columns=["start_ns", "end_ns"], dtype=np.int64)
 
-    for row in intervals.itertuples(index=False):
-        if merged and row.start_ns <= merged[-1][1]:
+    window_ns = round(quality_window_s * 1e9)
+    # Сортировка обязательна для корректного последовательного слияния
+    sorted_intervals = intervals.sort_values("start_ns", kind="mergesort")
+
+    merged = []
+    for row in sorted_intervals.itertuples(index=False):
+        if merged and row.start_ns - merged[-1][1] <= 4*window_ns:
             merged[-1] = (
                 merged[-1][0],
                 max(merged[-1][1], row.end_ns),
@@ -166,6 +173,7 @@ def ppg_quality_intervals(night: str) -> pd.DataFrame:
     cfg = yaml.safe_load(
         (ROOT / "analysis/config/v0.yaml").read_text(encoding="utf-8")
     )["ppg"]
+    quality_window_s = cfg["quality_window_s"]
 
     quality = _define_quality_mask(
         stream,
@@ -177,7 +185,7 @@ def ppg_quality_intervals(night: str) -> pd.DataFrame:
         ["start_ns", "end_ns"],
     ].sort_values("start_ns")
 
-    return _merge_intervals(intervals)
+    return _merge_intervals(intervals, quality_window_s)
 
 
 def _modes(channels):
