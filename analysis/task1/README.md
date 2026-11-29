@@ -12,14 +12,16 @@
 | `common/pairs/labels.py` | метки участка (покой/движение/вне сна) и надёжности ЭКГ в таблице пар |
 | `task1/mask/build_mask.py` | маска задачи 1: сон, покой, качество ЭКГ и ФПГ, экстрасистолы |
 | `task1/mask/ecg_reliability.py` | второе мнение `sleepecg`: подтверждение ударов ЭКГ |
-| `task1/metrics/beats/metrics.py` | MAE интервалов, пропуски и лишние на 1000 ударов, сводка PAT |
+| `task1/metrics/beats/metrics.py` | MAE интервалов, пропуски и лишние на 1000 ударов, σ, F1, P20, сводка PAT |
 | `task1/metrics/windows/metrics.py` | 5-минутные окна: ЧСС, RMSSD, SDNN, HF по ЭКГ и ФПГ |
+| `task1/cache.py` | подготовка ночи один раз: ЭКГ, маски и качество ФПГ для всех вариантов |
+| `task1/save.py` | выгрузка в `results/task1/` |
 | `task1/night.py` | полный расчёт одной ночи для одного варианта |
-| `task1/sweep.py` | прогон всех ночей и проверка чувствительности порогов |
+| `task1/sweep.py` | прогон всех ночей, сравнение вариантов, чувствительность порогов |
 
 Тесты лежат рядом с модулями (`test_*.py`). Старый черновик
-`pairs/pairs_logic.py` не удалён: он остаётся работать, пока команда не решит
-иначе.
+`pairs/pairs_logic.py` переписан как тонкая обёртка над новым алгоритмом:
+интерфейс `find_pairs` сохранён, сценарии Вики перенесены в pytest.
 
 ## Как запустить
 
@@ -28,14 +30,26 @@
 ```bash
 .tools/uv run pytest analysis -q
 .tools/uv run python -m analysis.task1.night p1_n01
+.tools/uv run python -m analysis.task1.night p1_n01 --save
 .tools/uv run python -m analysis.task1.sweep
+.tools/uv run python -m analysis.task1.sweep --variants
+.tools/uv run python -m analysis.task1.sweep --variants --save-details --detail-nights p1_n01
 .tools/uv run python -m analysis.task1.sweep --thresholds
-.tools/uv run ruff check analysis/task1 analysis/common/pairs/match.py
+.tools/uv run ruff check analysis/task1 analysis/common/pairs
 ```
 
 `night.py` печатает сводку: долю маски, число ударов, метрики внутри и вне
-маски, медиану PAT и ошибки по окнам. `sweep.py` печатает таблицу «вариант ×
-ночь». Файлы не сохраняются: всё остаётся в памяти.
+маски, медиану PAT и ошибки по окнам. `--save` дополнительно пишет таблицы
+в `results/task1/`.
+
+`sweep.py` без флагов прогоняет v0 по всем ночам и сохраняет сводки.
+`--variants` сравнивает варианты шагов В1–В4: ночь считается один раз, все
+варианты переиспользуют подготовленные ЭКГ и маски. `--save-details` пишет
+полные файлы по каждой ночи и варианту, `--detail-nights` ограничивает их
+список (иначе это сотни мегабайт).
+
+Команды выше записаны с локальным `.tools/uv` (окружение внутри проекта).
+Если `uv` установлен глобально по `SETUP.md`, замените `.tools/uv` на `uv`.
 
 ## Что считается
 

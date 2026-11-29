@@ -215,11 +215,19 @@ def test_f1_perfect_pairs():
 def test_f1_with_misses_and_extras():
     r = regular(10)
     table = pairs_table(r, statuses=["pair"] * 8 + ["miss"] * 2)
-    extra = table.iloc[:2].copy()
-    extra["status"] = "extra"
-    extra["r_peak_ns"] = pd.NA
-    extra["ppg_peak_ns"] = pd.array([0, 1], dtype="Int64")
-    merged = pd.concat([table, extra], ignore_index=True)
+    # Лишние удары — отдельные строки с заполненными моментами ФПГ,
+    # без полностью пустых столбцов (pandas ругается на такое слияние).
+    extras = pd.DataFrame(
+        {
+            "r_peak_ns": pd.array([pd.NA] * 2, dtype="Int64"),
+            "ppg_peak_ns": pd.array([10 * MS, 11 * MS], dtype="Int64"),
+            "pat_ms": [np.nan, np.nan],
+            "status": ["extra", "extra"],
+            "pat_median_ms": [250.0, 250.0],
+            "error_ms": [np.nan, np.nan],
+        }
+    )
+    merged = pd.concat([table, extras], ignore_index=True)
     stats = f1_score(merged)
     assert stats["sensitivity"] == pytest.approx(0.8)
     assert stats["precision"] == pytest.approx(0.8)
