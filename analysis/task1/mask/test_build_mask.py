@@ -172,3 +172,27 @@ def test_missing_columns_raise():
             r_peaks_ns=np.array([0]),
             normality_rr=np.array([1]),
         )
+
+
+def test_merge_close_glues_short_gaps():
+    """Разрывы в 1 с между окнами качества не должны дробить маску."""
+    mask = common_mask(60)
+    # Вырезаем одиночные секунды — как несовпадающие границы окон 10 и 16 с.
+    for second in (10, 25, 40):
+        mask.loc[second, ["sleep_window", "motion_rest_final"]] = False
+    r = regular_beats(60)
+    empty = pd.DataFrame(columns=["start_ns", "end_ns"])
+    result = build_mask(
+        common_mask=mask,
+        ecg_quality_gaps=empty,
+        ppg_quality_gaps=empty,
+        r_peaks_ns=r,
+        normality_rr=np.ones(len(r), dtype=int),
+    )
+    without = mask_to_intervals(result)
+    with_merge = mask_to_intervals(result, merge_gap_s=10)
+    assert len(without) == 4
+    assert len(with_merge) == 1
+    # Склейка соединяет интервалы через короткий разрыв: окно становится
+    # сплошным, а потерянные секунды попадают внутрь него.
+    assert with_merge["duration_s"].iloc[0] == pytest.approx(60.0)

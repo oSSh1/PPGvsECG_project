@@ -222,8 +222,20 @@ def build_mask(
     return result
 
 
-def mask_to_intervals(mask: pd.DataFrame, column: str = "candidate") -> pd.DataFrame:
-    """Сжимает посекундную маску в полуоткрытые интервалы `[start, end)`."""
+def mask_to_intervals(
+    mask: pd.DataFrame,
+    column: str = "candidate",
+    *,
+    merge_gap_s: float = 0.0,
+) -> pd.DataFrame:
+    """Сжимает посекундную маску в полуоткрытые интервалы `[start, end)`.
+
+    `merge_gap_s` склеивает интервалы, между которыми не больше стольких секунд
+    «плохого» сигнала. Это важно для окон: качество ЭКГ считается окнами 10 с,
+    качество ФПГ — 16 с, их границы не совпадают, и пересечение рассыпается на
+    куски по 16 с с разрывами в 1 с. Пять минут из таких кусков не собрать,
+    хотя сигнал на самом деле хороший.
+    """
     if mask is None or len(mask) == 0:
         return pd.DataFrame(columns=["start_ns", "end_ns", "duration_s"])
     values = mask[column].to_numpy(bool)
@@ -248,7 +260,27 @@ def mask_to_intervals(mask: pd.DataFrame, column: str = "candidate") -> pd.DataF
         for a, b in zip(seg_starts, seg_stops)
     ]
     table = pd.DataFrame(rows)
-    return table.loc[table["value"], ["start_ns", "end_ns", "duration_s"]].reset_index(drop=True)
+    good = table.loc[table["value"], ["start_ns", "end_ns"]].reset_index(drop=True)
+    if merge_gap_s > 0 and len(good) > 1:
+        good = _merge_close(good, merge_gap_s)
+    good["duration_s"] = (good["end_ns"] - good["start_ns"]) / NS
+    return good[["start_ns", "end_ns", "duration_s"]]
+
+
+def _merge_close(intervals: pd.DataFrame, merge_gap_s: float) -> pd.DataFrame:
+    """Склеивает интервалы с промежутком не больше `merge_gap_s`."""
+    gap_ns = round(merge_gap_s * NS)
+    starts = intervals["start_ns"].to_numpy(np.int64)
+    ends = intervals["end_ns"].to_numpy(np.int64)
+    out_start = [int(starts[0])]
+    out_end = [int(ends[0])]
+    for start, end in zip(starts[1:], ends[1:]):
+        if int(start) - out_end[-1] <= gap_ns:
+            out_end[-1] = max(out_end[-1], int(end))
+        else:
+            out_start.append(int(start))
+            out_end.append(int(end))
+    return pd.DataFrame({"start_ns": out_start, "end_ns": out_end})
 
 
 def summarize(mask: pd.DataFrame, r_peaks_ns: np.ndarray) -> dict:

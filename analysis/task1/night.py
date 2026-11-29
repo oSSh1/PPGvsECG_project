@@ -28,6 +28,7 @@ import yaml
 
 from analysis.common.ecg.detector import ecg_detector
 from analysis.common.marking.common_mask import discover_events, mark_common
+from analysis.common.pairs.labels import annotate_pairs
 from analysis.common.pairs.match import PairConfig, match_beats
 from analysis.common.ppg.run import ppg_quality_intervals, process_ppg_night
 from analysis.common.sync.sync import load_stream
@@ -35,6 +36,11 @@ from analysis.task1.mask.build_mask import (
     MaskConfig,
     build_mask,
     mask_to_intervals,
+)
+from analysis.task1.mask.ecg_reliability import (
+    agree,
+    agreement_summary,
+    sleepecg_peaks_ns,
 )
 from analysis.task1.metrics.beats.metrics import (
     beat_metrics,
@@ -56,6 +62,32 @@ CONFIG = ROOT / "analysis/config/v0.yaml"
 
 def load_config() -> dict:
     return yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+
+
+def _reliable_seconds(
+    mask: pd.DataFrame,
+    r_peaks_ns: np.ndarray,
+    reliable: np.ndarray,
+) -> np.ndarray:
+    """Секунды, где есть хотя бы один подтверждённый удар ЭКГ.
+
+    Второй детектор срывается на шумных участках (на `p1_n02` — 41 % ночи).
+    Считать там удары «надёжными по молчанию» нельзя, поэтому секунда без
+    подтверждённых ударов выпадает из маски.
+    """
+    r = np.asarray(r_peaks_ns, dtype=np.int64)
+    flags = np.asarray(reliable, dtype=bool)
+    result = np.zeros(len(mask), dtype=bool)
+    if r.size == 0 or flags.size != r.size:
+        return result
+    starts = mask["start_ns"].to_numpy(np.int64)
+    ends = mask["end_ns"].to_numpy(np.int64)
+    good = np.sort(r[flags])
+    if good.size == 0:
+        return result
+    lo = np.searchsorted(good, starts, side="left")
+    hi = np.searchsorted(good, ends, side="left")
+    return hi > lo
 
 
 def night_columns(night: str, cfg: dict | None = None) -> tuple[pd.DataFrame, dict]:
@@ -89,11 +121,17 @@ def run_night(
 ) -> dict:
     """Таблица пар и метрики для одной ночи и одного варианта обработки."""
     cfg = cfg or load_config()
-    common, _streams = night_columns(night, cfg)
+    common, streams = night_columns(night, cfg)
+    ecg_stream = streams["ecg"]
 
     ecg_result = ecg_detector(night)
-    r_peaks = np.asarray(ecg_result["r_peaks"], dtype=np.int64)
-    normality = np.asarray(ecg_result["normality_RR"], dtype=int)
+    # detector.py не гарантирует порядок ударов между кусками: на p1_n02 и
+    # p1_n03 массив не отсортирован. Сортируем у себя, чтобы поиск пар не зависел
+    # от этой ошибки; исправлять чужой модуль не наше дело.
+    raw_peaks = np.asarray(ecg_result["r_peaks"], dtype=np.int64)
+    order = np.argsort(raw_peaks, kind="stable")
+    r_peaks = raw_peaks[order]
+    normality = np.asarray(ecg_result["normality_RR"], dtype=int)[order]
 
     ppg_gaps = ppg_quality_intervals(night)
     mask = build_mask(
@@ -104,8 +142,6 @@ def run_night(
         normality_rr=normality,
         cfg=MaskConfig.from_config(cfg.get("mask")),
     )
-    intervals = mask_to_intervals(mask)
-
     ppg_beats = process_ppg_night(
         night,
         channel=channel,
@@ -120,10 +156,34 @@ def run_night(
         ppg_beats,
         config=PairConfig.from_config(cfg["pairs"]),
     )
-    pairs_in_mask = beats_in_mask(pairs, intervals)
+
+    # Надёжность ЭКГ: второе мнение sleepecg. Пока этого поля нет в
+    # detector.py, проверка считается здесь и не меняет чужой модуль.
+    ecg_frame = pd.DataFrame(
+        {"t_ns": np.asarray(ecg_stream["t_ns"], dtype=np.int64),
+         "values": np.asarray(ecg_stream["values"]).ravel()}
+    )
+    second = sleepecg_peaks_ns(ecg_frame, ecg_stream["gaps"], ecg_stream["fs_hz"])
+    reliable = agree(r_peaks, second)
+    pairs_annotated = annotate_pairs(
+        pairs,
+        common_mask=common,
+        reliable=reliable,
+        r_peaks_ns=r_peaks,
+    )
+    # По постановке «ЭКГ надёжна» — часть маски задачи 1, а не отдельная
+    # метрика: считаем только участки, где оба детектора согласны.
+    mask["ecg_reliable"] = _reliable_seconds(mask, r_peaks, reliable)
+    mask["candidate"] = mask["candidate"] & mask["ecg_reliable"]
+    intervals = mask_to_intervals(
+        mask, merge_gap_s=WindowConfig.from_config(cfg.get("windows")).merge_gap_s
+    )
+
+    pairs_in_mask = beats_in_mask(pairs_annotated, intervals)
+    pairs_reliable = pairs_in_mask.loc[pairs_in_mask["ecg_reliable"]]
 
     windows = build_windows(intervals, cfg=WindowConfig.from_config(cfg.get("windows")))
-    share = removed_share_per_window(pairs_in_mask, windows)
+    share = removed_share_per_window(pairs_in_mask, windows, mask=mask)
     window_table = compare_segments(
         [segments_from_pairs(pairs_in_mask, int(s), int(e)) for s, e in
          zip(windows["start_ns"], windows["end_ns"])],
@@ -155,10 +215,17 @@ def run_night(
         },
         "ecg_beats": int(r_peaks.size),
         "ppg_beats": int(np.asarray(ppg_beats).size),
-        "pairs": pairs,
+        "ecg_reliable": agreement_summary(r_peaks, second),
+        "pairs": pairs_annotated,
         "pairs_in_mask": pairs_in_mask,
-        "beat_metrics_all": beat_metrics(pairs),
+        "pairs_reliable": pairs_reliable,
+        "beat_metrics_all": beat_metrics(pairs_annotated),
         "beat_metrics_masked": beat_metrics(pairs_in_mask),
+        "beat_metrics_reliable": beat_metrics(pairs_reliable) if len(pairs_reliable) else beat_metrics(None),
+        "segments": {
+            name: int((pairs_annotated["segment"] == name).sum())
+            for name in ("rest", "motion", "outside_sleep", "unknown")
+        },
         "pat": pat_summary(pairs_in_mask),
         "windows": window_table,
         "window_summary": summarize_windows(window_table),
@@ -197,7 +264,17 @@ def main() -> None:
         "экстрасистолы {ectopic_share:.1%}".format(**stats)
     )
     print(f"ударов ЭКГ {result['ecg_beats']}, ударов ФПГ {result['ppg_beats']}")
-    for name in ("beat_metrics_all", "beat_metrics_masked"):
+    rel = result["ecg_reliable"]
+    print(
+        f"надёжность ЭКГ: подтверждено {rel['confirmed']} из {rel['first']} "
+        f"({rel['share_reliable']:.1%}), сдвиг {rel['shift_ms']:+.1f} мс, "
+        f"согласие {rel['agreement']:.1%}"
+    )
+    seg = result["segments"]
+    print(
+        "участки: покой {rest}, движение {motion}, вне сна {outside_sleep}".format(**seg)
+    )
+    for name in ("beat_metrics_all", "beat_metrics_masked", "beat_metrics_reliable"):
         m = result[name]
         print(
             f"{name}: пар {m['pairs']}, MAE {m['mae_ms']:.1f} мс, "

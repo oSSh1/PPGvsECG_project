@@ -26,6 +26,9 @@ SPECTRUM_RATE_HZ = 4.0
 #: Доля ударов, которую допустимо выбросить из окна (при `null` в `v0.yaml`).
 DEFAULT_REMOVED_SHARE = 0.1
 
+#: Склейка коротких разрывов маски, с (при отсутствии в `v0.yaml`).
+DEFAULT_MERGE_GAP_S = 10.0
+
 
 @dataclass(frozen=True)
 class WindowConfig:
@@ -33,6 +36,7 @@ class WindowConfig:
 
     window_min: float = 5.0
     max_removed_beats_share: float = 0.1
+    merge_gap_s: float = DEFAULT_MERGE_GAP_S
 
     @classmethod
     def from_config(cls, cfg: dict | None = None) -> WindowConfig:
@@ -48,6 +52,7 @@ class WindowConfig:
             max_removed_beats_share=(
                 DEFAULT_REMOVED_SHARE if share is None else float(share)
             ),
+            merge_gap_s=float(cfg.get("merge_gap_s", DEFAULT_MERGE_GAP_S)),
         )
 
 
@@ -109,30 +114,45 @@ def beats_in_windows(
 def removed_share_per_window(
     pairs: pd.DataFrame,
     windows: pd.DataFrame,
+    *,
+    mask: pd.DataFrame | None = None,
 ) -> pd.Series:
     """Доля ударов ЭКГ в окне, для которых нет пары на ФПГ.
 
     Это и есть «выброшенные» удары: если браслет потерял больше допустимого,
     окно не сравнивается — иначе метрики ВСР посчитаются по рваному ряду.
+
+    Если передан `mask`, учитываются ещё и удары на секундах, которые склейка
+    коротких разрывов включила внутрь окна: они помечены плохими, и делать вид,
+    что их нет, нельзя.
     """
     if windows is None or len(windows) == 0:
         return pd.Series(dtype=float)
     if pairs is None or pairs.empty:
         return pd.Series(np.ones(len(windows)), index=windows.index)
 
-    r = np.asarray(
-        pairs.loc[pairs["status"] != "extra", "r_peak_ns"]
-        .astype("Int64")
-        .to_numpy(dtype=np.int64, na_value=0)
-    )
-    has_pair = (pairs.loc[pairs["status"] != "extra", "status"] == "pair").to_numpy()
+    frame = pairs.loc[pairs["status"] != "extra"].copy()
+    r = frame["r_peak_ns"].astype("Int64").to_numpy(dtype=np.int64, na_value=0)
+    has_pair = (frame["status"] == "pair").to_numpy()
+
+    outside = np.zeros(len(frame), dtype=bool)
+    if mask is not None and len(mask):
+        starts = mask["start_ns"].to_numpy(np.int64)
+        good = mask["candidate"].to_numpy(bool)
+        index = np.searchsorted(starts, r, side="right") - 1
+        valid = (index >= 0) & (index < len(starts))
+        outside = ~valid | ~good[np.clip(index, 0, len(starts) - 1)]
 
     shares = []
     for row in windows.itertuples(index=False):
         lo = np.searchsorted(r, int(row.start_ns), side="left")
         hi = np.searchsorted(r, int(row.end_ns), side="left")
         total = hi - lo
-        shares.append(float(1.0 - has_pair[lo:hi].mean()) if total else 1.0)
+        if not total:
+            shares.append(1.0)
+            continue
+        bad = int((~has_pair[lo:hi]).sum() + outside[lo:hi].sum())
+        shares.append(min(1.0, bad / total))
     return pd.Series(shares, index=windows.index)
 
 
