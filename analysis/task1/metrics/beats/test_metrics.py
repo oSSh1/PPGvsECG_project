@@ -8,7 +8,10 @@ import pytest
 from analysis.task1.metrics.beats.metrics import (
     beat_metrics,
     beats_in_mask,
+    f1_score,
     interval_errors_ms,
+    jitter_sigma_ms,
+    p20_share,
     pat_summary,
 )
 
@@ -141,3 +144,82 @@ def test_pat_summary_uses_pairs_only():
     stats = pat_summary(table)
     assert stats["pat_median_ms"] == pytest.approx(260.0)
     assert stats["pat_count"] == 10
+
+
+def test_jitter_sigma_zero_for_constant_pat():
+    """При идеальной отметке дрожание нулевое."""
+    r = regular(50)
+    table = pairs_table(r, offsets_ms=np.full(50, 250.0))
+    assert jitter_sigma_ms(table) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_jitter_sigma_ignores_slow_pat_drift():
+    """Медленный уход PAT (дыхание, тонус) не считается дрожанием.
+
+    Проверяем на фоне того же шума: при дрейфе σ должна остаться маленькой
+    по сравнению с шумом отметки.
+    """
+    r = regular(600)
+    # Дрейф 60 мс за 10 минут — медленнее, чем шаг дыхания.
+    drift = 250.0 + 60.0 * np.linspace(0, 1, 600)
+    rng = np.random.default_rng(0)
+    noisy = drift + rng.normal(0, 1.0, 600)
+    table = pairs_table(r, offsets_ms=noisy)
+    # Шум 1 мс даёт σ около 1; дрейф добавляет немного к соседним разностям.
+    assert jitter_sigma_ms(table) < 3.0
+
+
+def test_jitter_sigma_grows_with_noise():
+    """Случайный шум отметки виден как σ по формуле 1.4826·MAD/√2."""
+    r = regular(2000)
+    rng = np.random.default_rng(0)
+    noise = rng.normal(0, 5.0, len(r))
+    table = pairs_table(r, offsets_ms=250.0 + noise)
+    sigma = jitter_sigma_ms(table)
+    # Шум 5 мс на удар даёт разность соседних задержек с σ = 5·√2.
+    assert 4.0 < sigma < 6.0
+
+
+def test_jitter_sigma_skips_misses():
+    """Разность через пропуск не должна попадать в оценку дрожания."""
+    r = regular(20)
+    table = pairs_table(r, offsets_ms=np.full(20, 250.0))
+    table.loc[5:15, "status"] = "miss"
+    table.loc[5:15, "ppg_peak_ns"] = pd.NA
+    # Остаются два куска по 5 пар: внутри них дрожание нулевое.
+    assert jitter_sigma_ms(table) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_p20_share():
+    r = regular(10)
+    # Каждый второй удар сдвинут на 10 мс: ошибка интервала ±10 — точнее порога.
+    offsets = np.full(10, 250.0)
+    offsets[1::2] -= 10
+    table = pairs_table(r, offsets_ms=offsets)
+    assert p20_share(table) == pytest.approx(1.0)
+
+    # Сдвиг 40 мс между соседями даёт ошибку интервала 40 — грубее порога 20.
+    offsets[1::2] += 40
+    table = pairs_table(r, offsets_ms=offsets)
+    assert p20_share(table) == pytest.approx(0.0)
+
+
+def test_f1_perfect_pairs():
+    r = regular(10)
+    stats = f1_score(pairs_table(r))
+    assert stats["sensitivity"] == pytest.approx(1.0)
+    assert stats["precision"] == pytest.approx(1.0)
+    assert stats["f1"] == pytest.approx(1.0)
+
+
+def test_f1_with_misses_and_extras():
+    r = regular(10)
+    table = pairs_table(r, statuses=["pair"] * 8 + ["miss"] * 2)
+    extra = table.iloc[:2].copy()
+    extra["status"] = "extra"
+    extra["r_peak_ns"] = pd.NA
+    extra["ppg_peak_ns"] = pd.array([0, 1], dtype="Int64")
+    merged = pd.concat([table, extra], ignore_index=True)
+    stats = f1_score(merged)
+    assert stats["sensitivity"] == pytest.approx(0.8)
+    assert stats["precision"] == pytest.approx(0.8)

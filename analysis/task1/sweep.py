@@ -1,17 +1,14 @@
-"""Прогон всех ночей и проверка чувствительности порогов.
+"""Прогон всех ночей и сравнение вариантов обработки ФПГ.
 
-Отвечает на два вопроса документа v0:
+Три режима:
 
-1. Какие цифры даёт v0 на всех ночах (таблица «вариант × ночь»).
-2. Меняется ли вывод, если порог уменьшить или увеличить вдвое. Если почти
-   не меняется — порог выбран спокойно; если сильно — это надо написать.
+    python -m analysis.task1.sweep                  # v0 по всем ночам
+    python -m analysis.task1.sweep --variants       # сравнить варианты (В1–В4)
+    python -m analysis.task1.sweep --thresholds     # чувствительность порогов
 
-Запуск:
-
-    .tools/uv run python -m analysis.task1.sweep --nights p1_n01 p1_n02
-    .tools/uv run python -m analysis.task1.sweep --thresholds
-
-Файлы не сохраняются: таблицы печатаются и остаются в памяти.
+Все результаты пишутся в `results/task1/`. ЭКГ, маски и качество ФПГ
+считаются один раз на ночь и переиспользуются всеми вариантами (`task1.cache`),
+поэтому сравнение 16 сочетаний занимает минуты, а не часы.
 """
 from __future__ import annotations
 
@@ -22,42 +19,71 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from analysis.task1.cache import NightData, prepare_night, run_variant
+from analysis.task1.metrics.windows.metrics import variant_summary
 from analysis.task1.night import load_config, run_night
+from analysis.task1.save import RESULTS, night_row, save_night, save_summaries
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "analysis/config/v0.yaml"
+
+#: Варианты для сравнения шагов В1–В4. Меняется один шаг за раз от v0.
+VARIANTS: dict[str, dict] = {
+    "v0 (best/175/none/maxd/0.5-8)": {
+        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    # В1: опорная точка
+    "B1 peak": {
+        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "peak",
+    },
+    "B1 onset": {
+        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "onset",
+    },
+    # В2: полоса фильтра
+    "B2 0.5-4": {
+        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 4), "fiducial": "maxd",
+    },
+    "B2 0.3-8": {
+        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.3, 8), "fiducial": "maxd",
+    },
+    # В3: частота и интерполяция
+    "B3 44 none": {
+        "channel": "best", "rate_hz": 44, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    "B3 44 parabola": {
+        "channel": "best", "rate_hz": 44, "interpolation": "parabola",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    "B3 25 parabola": {
+        "channel": "best", "rate_hz": 25, "interpolation": "parabola",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    # В4: каналы
+    "B4 mean": {
+        "channel": "mean", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    "B4 median": {
+        "channel": "median", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    "B4 snr": {
+        "channel": "snr", "rate_hz": 175, "interpolation": "none",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+}
 
 
-def night_row(result: dict) -> dict:
-    """Одна строка таблицы результатов: вариант × ночь."""
-    masked = result["beat_metrics_masked"]
-    pat = result["pat"]
-    summary = result["window_summary"]
-    row = {
-        "night": result["night"],
-        "channel": result["variant"]["channel"],
-        "rate_hz": result["variant"]["rate_hz"],
-        "interpolation": result["variant"]["interpolation"],
-        "fiducial": result["variant"]["fiducial"],
-        "mask_share": result["mask_stats"]["candidate_share"],
-        "ecg_beats": result["ecg_beats"],
-        "ppg_beats": result["ppg_beats"],
-        "pairs": masked["pairs"],
-        "mae_ms": masked["mae_ms"],
-        "bias_ms": masked["bias_ms"],
-        "missed_per_1000": masked["missed_per_1000"],
-        "extra_per_1000": masked["extra_per_1000"],
-        "pat_median_ms": pat["pat_median_ms"],
-        "pat_iqr_ms": pat["pat_iqr_ms"],
-    }
-    for metric in ("heart_rate_bpm", "rmssd_ms", "sdnn_ms", "hf_ms2"):
-        if len(summary):
-            hit = summary.loc[summary["metric"] == metric]
-            row[f"windows_{metric}"] = float(hit["bias"].iloc[0]) if len(hit) else np.nan
-        else:
-            row[f"windows_{metric}"] = np.nan
-    row["windows"] = int(result["windows"]["in_mask"].sum()) if len(result["windows"]) else 0
-    return row
+def all_nights() -> list[str]:
+    config = yaml.safe_load(
+        (ROOT / "analysis/config/nights.yaml").read_text(encoding="utf-8")
+    )
+    return [row["night"] for row in config["nights"]]
 
 
 def run_nights(
@@ -68,8 +94,10 @@ def run_nights(
     interpolation: str = "none",
     band_hz: tuple[float, float] = (0.5, 8),
     fiducial: str = "maxd",
+    save: bool = True,
 ) -> pd.DataFrame:
-    """Таблица результатов по списку ночей."""
+    """v0 (или заданный вариант) по всем ночам. Таблица «ночь × метрики»."""
+    cfg = load_config()
     rows = []
     for night in nights:
         try:
@@ -80,14 +108,84 @@ def run_nights(
                 interpolation=interpolation,
                 band_hz=band_hz,
                 fiducial=fiducial,
+                cfg=cfg,
             )
-        # Одна плохая ночь не должна ронять прогон по всем остальным:
-        # причина попадает в таблицу, а не выбрасывается молча.
         except Exception as error:  # noqa: BLE001
+            # Одна плохая ночь не должна ронять прогон по остальным.
+            print(f"  {night}: {type(error).__name__}: {error}")
             rows.append({"night": night, "error": f"{type(error).__name__}: {error}"})
             continue
+        if save:
+            save_night(result)
         rows.append(night_row(result))
     return pd.DataFrame(rows)
+
+
+def compare_variants(
+    nights: list[str],
+    variants: dict[str, dict] | None = None,
+    *,
+    save: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Сравнивает варианты по всем ночам.
+
+    Возвращает две таблицы: «вариант × метрика» (усреднение по всем окнам) и
+    «вариант × ночь». Ночь считается один раз, варианты переиспользуют
+    подготовленные данные.
+    """
+    variants = variants or VARIANTS
+    cfg = load_config()
+    night_rows: list[dict] = []
+    pooled: dict[str, dict] = {}
+
+    for night in nights:
+        try:
+            data: NightData = prepare_night(night, cfg)
+        except Exception as error:  # noqa: BLE001
+            print(f"  {night}: {type(error).__name__}: {error}")
+            continue
+        print(f"ночь {night} подготовлена")
+        for name, kwargs in variants.items():
+            try:
+                result = run_variant(data, **kwargs)
+            except Exception as error:  # noqa: BLE001
+                print(f"  {night}/{name}: {type(error).__name__}: {error}")
+                continue
+            from analysis.task1.metrics.beats.metrics import (
+                f1_score,
+                jitter_sigma_ms,
+                p20_share,
+            )
+
+            masked = result["beat_metrics_masked"]
+            masked["jitter_sigma_ms"] = jitter_sigma_ms(result["pairs_in_mask"])
+            masked["p20_share"] = p20_share(result["pairs_in_mask"])
+            masked.update(f1_score(result["pairs_in_mask"]))
+            result["night"] = night
+            row = night_row(result)
+            row["variant_name"] = name
+            night_rows.append(row)
+            pooled.setdefault(name, {"windows": []})
+            if len(result["windows"]):
+                pooled[name]["windows"].append(result["windows"])
+            print(
+                f"  {name}: MAE {row['mae_ms']:.2f} мс, "
+                f"σ {row['jitter_sigma_ms']:.2f} мс, F1 {row['f1']:.3f}, "
+                f"окон {row['windows']}"
+            )
+
+    summary_input = {}
+    for name, frames in pooled.items():
+        if frames:
+            summary_input[name] = {"windows": pd.concat(frames, ignore_index=True)}
+        else:
+            summary_input[name] = {"windows": pd.DataFrame()}
+    variants_table = variant_summary(summary_input)
+
+    nights_table = pd.DataFrame(night_rows)
+    if save and len(nights_table):
+        save_summaries(night_rows, variants_table)
+    return variants_table, nights_table
 
 
 def threshold_sensitivity(
@@ -95,11 +193,7 @@ def threshold_sensitivity(
     *,
     factors: tuple[float, ...] = (0.5, 1.0, 2.0),
 ) -> pd.DataFrame:
-    """Как меняются метрики при изменении порогов в `factors` раз.
-
-    Проверяются два порога, которые мы обосновываем:
-    `pairs.pat_median_window` и `windows.max_removed_beats_share`.
-    """
+    """Как меняются метрики при изменении наших порогов в `factors` раз."""
     base = load_config()
     rows = []
     for factor in factors:
@@ -112,28 +206,30 @@ def threshold_sensitivity(
 
         result = run_night(night, cfg=cfg)
         masked = result["beat_metrics_masked"]
-        summary = result["window_summary"]
         rows.append(
             {
                 "pat_window_s": cfg["pairs"]["pat_median_window"],
                 "max_removed_share": cfg["windows"]["max_removed_beats_share"],
                 "pairs": masked["pairs"],
                 "mae_ms": masked["mae_ms"],
+                "sigma_ms": masked.get("jitter_sigma_ms", np.nan),
                 "missed_per_1000": masked["missed_per_1000"],
-                "windows": int(result["windows"]["in_mask"].sum()) if len(result["windows"]) else 0,
-                "rmssd_bias": _bias(summary, "rmssd_ms"),
-                "sdnn_bias": _bias(summary, "sdnn_ms"),
-                "hf_bias": _bias(summary, "hf_ms2"),
+                "windows": int(result["windows"]["in_mask"].sum())
+                if len(result["windows"])
+                else 0,
+                "rmssd_error": _error(result["window_summary"], "rmssd_ms"),
+                "sdnn_error": _error(result["window_summary"], "sdnn_ms"),
+                "hf_error": _error(result["window_summary"], "hf_ms2"),
             }
         )
     return pd.DataFrame(rows)
 
 
-def _bias(summary: pd.DataFrame, metric: str) -> float:
+def _error(summary: pd.DataFrame, metric: str) -> float:
     if summary is None or len(summary) == 0:
         return np.nan
     hit = summary.loc[summary["metric"] == metric]
-    return float(hit["bias"].iloc[0]) if len(hit) else np.nan
+    return float(hit["error_mean"].iloc[0]) if len(hit) else np.nan
 
 
 def main() -> None:
@@ -149,29 +245,43 @@ def main() -> None:
     parser.add_argument("--band-hz", nargs=2, type=float, default=[0.5, 8.0])
     parser.add_argument("--fiducial", default="maxd")
     parser.add_argument(
-        "--thresholds",
-        action="store_true",
-        help="проверить чувствительность порогов вместо прогона всех ночей",
+        "--variants", action="store_true", help="сравнить варианты В1–В4"
+    )
+    parser.add_argument(
+        "--thresholds", action="store_true", help="проверить чувствительность порогов"
     )
     args = parser.parse_args()
 
-    load_config()
-    nights = args.nights or [
-        row["night"]
-        for row in yaml.safe_load(
-            (ROOT / "analysis/config/nights.yaml").read_text(encoding="utf-8")
-        )["nights"]
-    ]
+    nights = args.nights or all_nights()
+    pd.set_option("display.width", 220)
+
+    if args.variants:
+        table, per_night = compare_variants(nights)
+        print()
+        print("=== вариант × метрика (ошибка = ЭКГ − ФПГ, все окна) ===")
+        print(table.to_string(index=False))
+        print()
+        print("=== главные метрики по ночам ===")
+        columns = [
+            c
+            for c in (
+                "variant_name", "night", "mae_ms", "jitter_sigma_ms",
+                "f1", "missed_per_1000", "extra_per_1000", "windows",
+            )
+            if c in per_night.columns
+        ]
+        print(per_night[columns].to_string(index=False))
+        print()
+        print(f"Сохранено в {RESULTS}")
+        return
 
     if args.thresholds:
         for night in nights:
             print(f"=== {night}: чувствительность порогов ===")
             try:
-                table = threshold_sensitivity(night)
+                print(threshold_sensitivity(night).to_string(index=False))
             except Exception as error:  # noqa: BLE001
                 print(f"  ошибка: {type(error).__name__}: {error}")
-                continue
-            print(table.to_string(index=False))
         return
 
     table = run_nights(
@@ -182,15 +292,21 @@ def main() -> None:
         band_hz=tuple(args.band_hz),
         fiducial=args.fiducial,
     )
-    pd.set_option("display.width", 200)
     print(table.to_string(index=False))
-    if "mae_ms" in table:
-        ok = table.dropna(subset=["mae_ms"])
-        if len(ok):
-            print()
-            print(
-                "по всем ночам: MAE {:.2f} мс, пропусков {:.1f}/1000, лишних {:.1f}/1000".format(ok["mae_ms"].mean(), ok["missed_per_1000"].mean(), ok["extra_per_1000"].mean())
+    ok = table.dropna(subset=["mae_ms"]) if "mae_ms" in table else table
+    if len(ok):
+        print()
+        print(
+            "по всем ночам: MAE {:.2f} мс, σ {:.2f} мс, "
+            "пропусков {:.1f}/1000, лишних {:.1f}/1000, окон {}".format(
+                ok["mae_ms"].mean(),
+                ok["jitter_sigma_ms"].mean(),
+                ok["missed_per_1000"].mean(),
+                ok["extra_per_1000"].mean(),
+                int(ok["windows"].sum()),
             )
+        )
+    print(f"\nСохранено в {RESULTS}")
 
 
 if __name__ == "__main__":

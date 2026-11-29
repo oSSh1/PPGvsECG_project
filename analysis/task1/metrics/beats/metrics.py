@@ -150,3 +150,66 @@ def pat_summary(pairs: pd.DataFrame) -> dict:
         "pat_iqr_ms": float(q75 - q25),
         "pat_count": int(values.size),
     }
+
+
+def jitter_sigma_ms(pairs: pd.DataFrame) -> float:
+    """Дрожание отметки удара σ, мс — главная метрика выбора варианта.
+
+    Формула из `papers/Основные метрики.pdf`:
+
+        e_i = PAT_i − PAT_{i−1}
+        σ ≈ 1,4826 · MAD(e) / √2
+
+    Ошибка интервала — разность соседних задержек, поэтому именно она
+    показывает случайную неточность самой отметки: медленные изменения PAT
+    (дыхание, тонус сосудов) при вычитании соседних значений сокращаются.
+
+    Берутся только подряд идущие пары: через пропуск или лишний удар разность
+    задержек относится уже к другому промежутку и к дрожанию не относится.
+    """
+    if pairs is None or pairs.empty:
+        return np.nan
+    ordered = pairs.sort_values("r_peak_ns", kind="mergesort").reset_index(drop=True)
+    values = ordered["pat_ms"].to_numpy(float)
+    ok = ordered["status"].to_numpy() == "pair"
+    if ok.sum() < 3:
+        return np.nan
+
+    # Соседние строки должны быть соседними ударами, оба — парами.
+    consecutive = ok[:-1] & ok[1:]
+    diffs = np.diff(values)[consecutive]
+    diffs = diffs[np.isfinite(diffs)]
+    if diffs.size < 2:
+        return np.nan
+    mad = float(np.median(np.abs(diffs - np.median(diffs))))
+    # 1.4826 переводит MAD в оценку стандартного отклонения для нормального шума.
+    return float(1.4826 * mad / np.sqrt(2))
+
+
+def p20_share(pairs: pd.DataFrame, *, threshold_ms: float = 20.0) -> float:
+    """Доля интервалов с ошибкой меньше `threshold_ms` (метрика P20)."""
+    errors = interval_errors_ms(pairs)
+    if errors.size == 0:
+        return np.nan
+    return float(np.mean(np.abs(errors) < threshold_ms))
+
+
+def f1_score(pairs: pd.DataFrame) -> dict:
+    """Чувствительность, точность и F1 по таблице пар."""
+    if pairs is None or pairs.empty:
+        return {"sensitivity": np.nan, "precision": np.nan, "f1": np.nan}
+    status = pairs["status"].to_numpy()
+    tp = int((status == "pair").sum())
+    fn = int((status == "miss").sum())
+    fp = int((status == "extra").sum())
+    sensitivity = tp / (tp + fn) if (tp + fn) else np.nan
+    precision = tp / (tp + fp) if (tp + fp) else np.nan
+    if sensitivity and precision and np.isfinite(sensitivity) and np.isfinite(precision):
+        f1 = 2 * sensitivity * precision / (sensitivity + precision)
+    else:
+        f1 = np.nan
+    return {
+        "sensitivity": float(sensitivity),
+        "precision": float(precision),
+        "f1": float(f1),
+    }

@@ -286,9 +286,12 @@ def compare_segments(
         for key in ("heart_rate_bpm", "rmssd_ms", "sdnn_ms", "hf_ms2"):
             ecg_value = row[f"ecg_{key}"]
             ppg_value = row[f"ppg_{key}"]
+            # Знак ошибки — как в задании: метрика по ЭКГ минус метрика по ФПГ.
+            # Положительное значение означает, что браслет занизил показатель.
+            row[f"error_{key}"] = ecg_value - ppg_value
             row[f"diff_{key}"] = ppg_value - ecg_value
             row[f"rel_{key}"] = (
-                (ppg_value - ecg_value) / ecg_value * 100 if ecg_value else np.nan
+                (ecg_value - ppg_value) / ecg_value * 100 if ecg_value else np.nan
             )
         rows.append(row)
     return pd.DataFrame(rows)
@@ -371,76 +374,70 @@ def window_metrics(beats_ns: np.ndarray) -> dict:
     }
 
 
-def compare_windows(
-    ecg_windows: pd.DataFrame,
-    ppg_windows: pd.DataFrame,
-    *,
-    removed_share: pd.Series | None = None,
-    cfg: WindowConfig | None = None,
+def variant_summary(
+    results: dict[str, dict],
 ) -> pd.DataFrame:
-    """Считает метрики по ЭКГ и ФПГ на одних и тех же окнах и их разницу.
+    """Итоговая таблица «вариант × метрика» по всем ночам.
 
-    `ecg_windows` и `ppg_windows` — результат `beats_in_windows` с одинаковыми
-    окнами. `removed_share` — доля ударов ЭКГ, выброшенных из окна маской:
-    окна с долей выше `max_removed_beats_share` не сравниваются.
+    `results` — словарь `название варианта → результат run_night`. Окна всех
+    ночей складываются в один пул, и ошибка `ЭКГ − ФПГ` усредняется по всем
+    окнам сразу — как требует задание: «усредняются по всем окнам».
+
+    Возвращает по строке на вариант и метрику: число окон, средняя ошибка,
+    разброс, пределы согласия и MAE.
     """
-    cfg = cfg or WindowConfig()
-    if ecg_windows is None or len(ecg_windows) == 0:
-        return pd.DataFrame()
-
-    ecg = ecg_windows.reset_index(drop=True)
-    ppg = ppg_windows.reset_index(drop=True) if ppg_windows is not None else ecg.copy()
-    if len(ecg) != len(ppg):
-        raise ValueError("Окна ЭКГ и ФПГ должны совпадать по числу и границам")
-    if not np.array_equal(ecg["start_ns"].to_numpy(), ppg["start_ns"].to_numpy()):
-        raise ValueError("Окна ЭКГ и ФПГ должны совпадать по границам")
-
     rows = []
-    for i in range(len(ecg)):
-        share = float(removed_share.iloc[i]) if removed_share is not None else 0.0
-        inside = share <= cfg.max_removed_beats_share
-        row = {
-            "start_ns": int(ecg["start_ns"].iloc[i]),
-            "end_ns": int(ecg["end_ns"].iloc[i]),
-            "removed_share": share,
-            "in_mask": bool(inside),
-        }
-        for prefix, frame in (("ecg", ecg), ("ppg", ppg)):
-            metrics = window_metrics(frame["beats"].iloc[i])
-            for key, value in metrics.items():
-                row[f"{prefix}_{key}"] = value
-        for key in ("heart_rate_bpm", "rmssd_ms", "sdnn_ms", "hf_ms2"):
-            ecg_value = row[f"ecg_{key}"]
-            ppg_value = row[f"ppg_{key}"]
-            row[f"diff_{key}"] = ppg_value - ecg_value
-            row[f"rel_{key}"] = (
-                (ppg_value - ecg_value) / ecg_value * 100 if ecg_value else np.nan
+    for name, result in results.items():
+        table = result.get("windows")
+        if table is None or table.empty:
+            rows.append({"variant": name, "metric": "all", "windows": 0})
+            continue
+        summary = summarize_windows(table)
+        if summary.empty:
+            rows.append({"variant": name, "metric": "all", "windows": 0})
+            continue
+        for hit in summary.itertuples(index=False):
+            rows.append(
+                {
+                    "variant": name,
+                    "metric": hit.metric,
+                    "windows": int(hit.windows),
+                    "error_mean": float(hit.error_mean),
+                    "sd": float(hit.sd),
+                    "loa_low": float(hit.loa_low),
+                    "loa_high": float(hit.loa_high),
+                    "mae": float(hit.mae),
+                }
             )
-        rows.append(row)
     return pd.DataFrame(rows)
 
 
 def summarize_windows(table: pd.DataFrame) -> pd.DataFrame:
-    """Средние ошибки по всем окнам: смещение и разброс по каждому показателю."""
+    """Средние ошибки по всем окнам: смещение и разброс по каждому показателю.
+
+    Ошибка берётся со знаком задания: `error = ЭКГ − ФПГ`. Все столбцы, кроме
+    `metric` и `windows`, названы по этому знаку.
+    """
     if table is None or table.empty:
         return pd.DataFrame()
     subset = table.loc[table["in_mask"]] if "in_mask" in table else table
     rows = []
     for key in ("heart_rate_bpm", "rmssd_ms", "sdnn_ms", "hf_ms2"):
-        diff = subset[f"diff_{key}"].to_numpy(float)
-        diff = diff[np.isfinite(diff)]
-        if not diff.size:
+        error = subset[f"error_{key}"].to_numpy(float)
+        error = error[np.isfinite(error)]
+        if not error.size:
             continue
-        sd = float(np.std(diff, ddof=1)) if diff.size > 1 else np.nan
+        sd = float(np.std(error, ddof=1)) if error.size > 1 else np.nan
         rows.append(
             {
                 "metric": key,
-                "windows": int(diff.size),
-                "bias": float(np.mean(diff)),
+                "windows": int(error.size),
+                # Средняя ошибка ЭКГ − ФПГ: >0 значит браслет занизил показатель.
+                "error_mean": float(np.mean(error)),
                 "sd": sd,
-                "loa_low": float(np.mean(diff) - 1.96 * sd) if np.isfinite(sd) else np.nan,
-                "loa_high": float(np.mean(diff) + 1.96 * sd) if np.isfinite(sd) else np.nan,
-                "mae": float(np.mean(np.abs(diff))),
+                "loa_low": float(np.mean(error) - 1.96 * sd) if np.isfinite(sd) else np.nan,
+                "loa_high": float(np.mean(error) + 1.96 * sd) if np.isfinite(sd) else np.nan,
+                "mae": float(np.mean(np.abs(error))),
             }
         )
     return pd.DataFrame(rows)

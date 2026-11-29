@@ -10,7 +10,6 @@ from analysis.task1.metrics.windows.metrics import (
     beats_in_windows,
     build_windows,
     compare_segments,
-    compare_windows,
     heart_rate_bpm,
     hf_power,
     removed_share_per_window,
@@ -19,6 +18,7 @@ from analysis.task1.metrics.windows.metrics import (
     segments_from_pairs,
     segments_metrics,
     summarize_windows,
+    variant_summary,
     window_metrics,
 )
 
@@ -228,14 +228,51 @@ def test_summary_reports_bias_and_loa():
     windows = pd.DataFrame(
         {"start_ns": [int(beats[0])], "end_ns": [int(beats[-1]) + NS]}
     )
-    ecg = beats_in_windows(beats, windows)
     shifted = beats.copy()
     shifted[1:] += 5 * MS  # все интервалы короче на 5 мс
-    ppg = beats_in_windows(shifted, windows)
-    table = compare_windows(ecg, ppg)
+    pairs = pd.DataFrame(
+        {
+            "r_peak_ns": pd.array(beats, dtype="Int64"),
+            "ppg_peak_ns": pd.array(shifted, dtype="Int64"),
+            "status": ["pair"] * len(beats),
+            "pat_ms": 250.0,
+        }
+    )
+    segments = [segments_from_pairs(pairs, int(beats[0]), int(beats[-1]) + NS)]
+    table = compare_segments(segments, windows)
     summary = summarize_windows(table)
     rmssd = summary.loc[summary["metric"] == "rmssd_ms"].iloc[0]
-    assert np.isfinite(rmssd["bias"])
+    assert np.isfinite(rmssd["error_mean"])
+
+
+def test_variant_summary_pools_windows_across_nights():
+    """Итоговая таблица: по строке на вариант и метрику, окна из всех ночей."""
+    beats = regular(400)
+    windows = pd.DataFrame(
+        {"start_ns": [int(beats[0])], "end_ns": [int(beats[-1]) + NS]}
+    )
+    pairs = pd.DataFrame(
+        {
+            "r_peak_ns": pd.array(beats, dtype="Int64"),
+            "ppg_peak_ns": pd.array(beats + 250 * MS, dtype="Int64"),
+            "status": ["pair"] * len(beats),
+            "pat_ms": 250.0,
+        }
+    )
+    segments = [segments_from_pairs(pairs, int(beats[0]), int(beats[-1]) + NS)]
+    table = compare_segments(segments, windows)
+
+    results = {
+        "ночь 1": {"windows": table},
+        "ночь 2": {"windows": table},
+        "пустая": {"windows": pd.DataFrame()},
+    }
+    summary = variant_summary(results)
+
+    assert len(summary) == 9  # 4 метрики × 2 ночи + строка «нет окон»
+    rmssd = summary[(summary["variant"] == "ночь 1") & (summary["metric"] == "rmssd_ms")]
+    assert rmssd["windows"].iloc[0] == 1
+    assert summary.loc[summary["variant"] == "пустая", "windows"].iloc[0] == 0
 
 
 def test_window_metrics_returns_no_zero_for_missing():
