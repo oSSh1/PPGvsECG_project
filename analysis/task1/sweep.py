@@ -126,17 +126,24 @@ def compare_variants(
     variants: dict[str, dict] | None = None,
     *,
     save: bool = True,
+    save_details: bool = False,
+    detail_nights: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Сравнивает варианты по всем ночам.
 
     Возвращает две таблицы: «вариант × метрика» (усреднение по всем окнам) и
     «вариант × ночь». Ночь считается один раз, варианты переиспользуют
     подготовленные данные.
+
+    `save_details=True` пишет полные файлы (пары, метрики, окна, PAT) для
+    каждой ночи и варианта; `detail_nights` ограничивает список ночей, чтобы
+    не получить сотни мегабайт на диске.
     """
     variants = variants or VARIANTS
     cfg = load_config()
     night_rows: list[dict] = []
     pooled: dict[str, dict] = {}
+    detail = set(detail_nights) if detail_nights else None
 
     for night in nights:
         try:
@@ -162,12 +169,15 @@ def compare_variants(
             masked["p20_share"] = p20_share(result["pairs_in_mask"])
             masked.update(f1_score(result["pairs_in_mask"]))
             result["night"] = night
+            result["variant_name"] = name
             row = night_row(result)
             row["variant_name"] = name
             night_rows.append(row)
             pooled.setdefault(name, {"windows": []})
             if len(result["windows"]):
                 pooled[name]["windows"].append(result["windows"])
+            if save_details and (detail is None or night in detail):
+                save_night(result)
             print(
                 f"  {name}: MAE {row['mae_ms']:.2f} мс, "
                 f"σ {row['jitter_sigma_ms']:.2f} мс, F1 {row['f1']:.3f}, "
@@ -175,8 +185,9 @@ def compare_variants(
             )
 
     summary_input = {}
-    for name, frames in pooled.items():
-        if frames:
+    for name, bucket in pooled.items():
+        frames = bucket["windows"]
+        if len(frames):
             summary_input[name] = {"windows": pd.concat(frames, ignore_index=True)}
         else:
             summary_input[name] = {"windows": pd.DataFrame()}
@@ -248,6 +259,17 @@ def main() -> None:
         "--variants", action="store_true", help="сравнить варианты В1–В4"
     )
     parser.add_argument(
+        "--save-details",
+        action="store_true",
+        help="сохранить пары, метрики, окна и PAT по каждой ночи и варианту",
+    )
+    parser.add_argument(
+        "--detail-nights",
+        nargs="+",
+        default=None,
+        help="ограничить сохранение деталей этими ночами",
+    )
+    parser.add_argument(
         "--thresholds", action="store_true", help="проверить чувствительность порогов"
     )
     args = parser.parse_args()
@@ -256,7 +278,11 @@ def main() -> None:
     pd.set_option("display.width", 220)
 
     if args.variants:
-        table, per_night = compare_variants(nights)
+        table, per_night = compare_variants(
+            nights,
+            save_details=args.save_details,
+            detail_nights=args.detail_nights,
+        )
         print()
         print("=== вариант × метрика (ошибка = ЭКГ − ФПГ, все окна) ===")
         print(table.to_string(index=False))
