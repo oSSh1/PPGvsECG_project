@@ -1,35 +1,50 @@
+"""Совместимость со старым интерфейсом поиска пар.
+
+Раньше здесь был черновик с постоянной задержкой PAT на всю ночь. Правило
+пары из постановки — окно вокруг **скользящей** медианы PAT — живёт в
+`analysis.common.pairs.match`. Этот модуль оставлен как тонкая обёртка, чтобы
+старые вызовы `find_pairs(...)` продолжали работать и получали корректный
+алгоритм: один удар ФПГ не может быть парой двум R-зубцам, пары не
+перекрещиваются, поиск векторизован.
+
+Новый код должен использовать `match_beats` напрямую.
+"""
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
 
-def find_pairs(ecg_peaks, ppg_peaks, expected_pat=250, window=150):
-    results = []
-    ppg_used = np.zeros(len(ppg_peaks), dtype=bool)
-    
-    for r_peak in ecg_peaks:
-        expected_ppg_time = r_peak + expected_pat
-        distances = np.abs(ppg_peaks - expected_ppg_time)
-        closest_idx = np.argmin(distances)
-        
-        if distances[closest_idx] <= window and not ppg_used[closest_idx]:
-            results.append({
-                'r_peak': r_peak, 
-                'ppg_peak': ppg_peaks[closest_idx], 
-                'status': 'pair'
-            })
-            ppg_used[closest_idx] = True
-        else:
-            results.append({
-                'r_peak': r_peak, 
-                'ppg_peak': np.nan, 
-                'status': 'miss'
-            })
-            
-    for i, ppg_peak in enumerate(ppg_peaks):
-        if not ppg_used[i]:
-            results.append({
-                'r_peak': np.nan, 
-                'ppg_peak': ppg_peak, 
-                'status': 'extra'
-            })
-            
-    return pd.DataFrame(results)
+from analysis.common.pairs.match import PairConfig, match_beats
+
+
+def find_pairs(
+    ecg_peaks,
+    ppg_peaks,
+    expected_pat: float = 250,
+    window: int = 150,
+) -> pd.DataFrame:
+    """Пары ударов со старыми именами столбцов.
+
+    `expected_pat` — ожидаемая задержка PAT, мс: задаёт центр окна поиска.
+    `window` — половина ширины окна, мс.
+
+    Возвращает таблицу со столбцами `r_peak`, `ppg_peak`, `status`
+    (`pair` / `miss` / `extra`), как раньше.
+    """
+    r_ns = np.asarray(ecg_peaks, dtype=np.int64)
+    p_ns = np.asarray(ppg_peaks, dtype=np.int64)
+    pat_ms = np.full(len(r_ns), float(expected_pat))
+
+    table = match_beats(
+        r_ns,
+        p_ns,
+        config=PairConfig(window_ms=int(window)),
+        pat_ms=pat_ms,
+    )
+    return pd.DataFrame(
+        {
+            "r_peak": table["r_peak_ns"],
+            "ppg_peak": table["ppg_peak_ns"],
+            "status": table["status"],
+        }
+    )

@@ -1,0 +1,174 @@
+"""Проверки маски задачи 1 на придуманных данных."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from analysis.task1.mask.build_mask import (
+    build_mask,
+    ectopic_beat_indices,
+    ectopic_intervals,
+    intervals_to_seconds_mask,
+    mask_to_intervals,
+    summarize,
+)
+
+NS = 1_000_000_000
+
+
+def common_mask(seconds: int, *, sleep=True, rest=True) -> pd.DataFrame:
+    start = 1_700_000_000 * NS
+    t = start + np.arange(seconds, dtype=np.int64) * NS
+    return pd.DataFrame(
+        {
+            "start_ns": t,
+            "end_ns": t + NS,
+            "sleep_window": np.full(seconds, sleep),
+            "motion_rest_final": np.full(seconds, rest),
+        }
+    )
+
+
+def regular_beats(count: int = 100, rr_ms: int = 1000, start_s: int = 0) -> np.ndarray:
+    start = 1_700_000_000 * NS + start_s * NS
+    return start + np.arange(count, dtype=np.int64) * rr_ms * 1_000_000
+
+
+def test_all_conditions_true_gives_full_mask():
+    mask = common_mask(60)
+    r = regular_beats(60)
+    result = build_mask(
+        common_mask=mask,
+        ecg_quality_gaps=pd.DataFrame(columns=["start_ns", "end_ns"]),
+        ppg_quality_gaps=pd.DataFrame(columns=["start_ns", "end_ns"]),
+        r_peaks_ns=r,
+        normality_rr=np.ones(len(r), dtype=int),
+    )
+    assert result["candidate"].all()
+
+
+def test_each_condition_removes_its_seconds():
+    mask = common_mask(60)
+    r = regular_beats(60)
+    empty = pd.DataFrame(columns=["start_ns", "end_ns"])
+
+    bad_ecg = pd.DataFrame(
+        {"start_ns": [mask["start_ns"].iloc[10]], "end_ns": [mask["start_ns"].iloc[20]]}
+    )
+    result = build_mask(
+        common_mask=mask,
+        ecg_quality_gaps=bad_ecg,
+        ppg_quality_gaps=empty,
+        r_peaks_ns=r,
+        normality_rr=np.ones(len(r), dtype=int),
+    )
+    assert not result["candidate"].iloc[10:20].any()
+    assert result["candidate"].iloc[:10].all()
+    assert result["ecg_ok"].iloc[10:20].sum() == 0
+
+    result = build_mask(
+        common_mask=common_mask(60, rest=False),
+        ecg_quality_gaps=empty,
+        ppg_quality_gaps=empty,
+        r_peaks_ns=r,
+        normality_rr=np.ones(len(r), dtype=int),
+    )
+    assert not result["candidate"].any()
+
+
+def test_ectopic_cuts_neighbours():
+    """Удары слева и справа от экстрасистолы вырезаются."""
+    r = regular_beats(20)
+    # Экстрасистола: 15-й удар пришёл раньше, интервал укорочен.
+    r = r.copy()
+    r[15] = r[14] + 400 * 1_000_000
+    normality = np.ones(len(r), dtype=int)
+    normality[15] = 0  # RR-интервал, заканчивающийся на 15-м ударе, подозрителен
+
+    ectopic = ectopic_beat_indices(r, normality)
+    assert 15 in ectopic
+
+    windows = ectopic_intervals(r, ectopic, margin_beats=2)
+    assert len(windows) >= 1
+    assert windows["start_ns"].iloc[0] <= r[13]
+    assert windows["end_ns"].iloc[0] >= r[15]
+
+
+def test_ectopic_rr_shape_detects_even_without_labels():
+    """Если метки нет, но есть короткий RR и пауза — удар всё равно вырезается."""
+    r = regular_beats(20).copy()
+    r[10] = r[9] + 350 * 1_000_000  # короткий интервал перед 10-м ударом
+    r[11] = r[10] + 1200 * 1_000_000  # компенсаторная пауза после него
+    ectopic = ectopic_beat_indices(r, np.ones(len(r), dtype=int))
+    assert 10 in ectopic
+
+
+def test_normal_rhythm_has_no_ectopics():
+    """Ровный ритм не должен вырезаться."""
+    r = regular_beats(60)
+    ectopic = ectopic_beat_indices(r, np.ones(len(r), dtype=int))
+    assert ectopic.size == 0
+
+
+def test_ectopic_window_stops_at_detection_gap():
+    """Окно не растягивается на разрыв детекции в несколько часов."""
+    r = regular_beats(20).copy()
+    r[10:] += 2 * 3600 * NS  # потеряли два часа записи
+    ectopic = np.array([9, 10], dtype=np.int64)
+    windows = ectopic_intervals(r, ectopic, margin_beats=2)
+    longest = (windows["end_ns"] - windows["start_ns"]).max() / NS
+    assert longest < 60
+
+
+def test_empty_quality_does_not_mean_good():
+    """Пустая таблица плохих участков — это «нет данных», а не «всё плохо»."""
+    mask = intervals_to_seconds_mask(
+        pd.DataFrame(columns=["start_ns", "end_ns"]), 0, 10 * NS
+    )
+    assert mask.size == 10
+    assert not mask.any()
+
+
+def test_intervals_merge_back():
+    mask = common_mask(30)
+    mask.loc[10:19, "sleep_window"] = False
+    r = regular_beats(30)
+    empty = pd.DataFrame(columns=["start_ns", "end_ns"])
+    result = build_mask(
+        common_mask=mask,
+        ecg_quality_gaps=empty,
+        ppg_quality_gaps=empty,
+        r_peaks_ns=r,
+        normality_rr=np.ones(len(r), dtype=int),
+    )
+    intervals = mask_to_intervals(result)
+    assert len(intervals) == 2
+    assert intervals["duration_s"].tolist() == [10.0, 10.0]
+
+
+def test_summary_counts_beats_inside():
+    mask = common_mask(60)
+    r = regular_beats(60)
+    empty = pd.DataFrame(columns=["start_ns", "end_ns"])
+    result = build_mask(
+        common_mask=mask,
+        ecg_quality_gaps=empty,
+        ppg_quality_gaps=empty,
+        r_peaks_ns=r,
+        normality_rr=np.ones(len(r), dtype=int),
+    )
+    stats = summarize(result, r)
+    assert stats["candidate_share"] == pytest.approx(1.0)
+    assert stats["beats_inside"] == len(r)
+
+
+def test_missing_columns_raise():
+    with pytest.raises(KeyError):
+        build_mask(
+            common_mask=pd.DataFrame({"start_ns": [0], "end_ns": [NS]}),
+            ecg_quality_gaps=None,
+            ppg_quality_gaps=None,
+            r_peaks_ns=np.array([0]),
+            normality_rr=np.array([1]),
+        )
