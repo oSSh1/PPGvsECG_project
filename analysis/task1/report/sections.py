@@ -1,11 +1,13 @@
 """Разделы отчёта: числа берутся только из данных прогона."""
 from __future__ import annotations
 
+import numpy as np
+
 from analysis.task1.report.source import (
+    count_tests,
     f,
     pct,
     table,
-    test_count,
     v0_metrics,
     v0_rows,
 )
@@ -19,7 +21,7 @@ def summary(data: dict) -> str:
 
     return f"""Блок закрыт: пары ударов, маска «хороший сигнал», метрики ударов и
 5-минутных окон работают на всех {nights['night'].nunique()} ночах и на любом
-варианте обработки ФПГ. {plural_tests(test_count())}, результаты выгружаются в
+варианте обработки ФПГ. {plural_tests(count_tests())}, результаты выгружаются в
 `results/task1/`.
 
 **Главные числа (базовый вариант, внутри маски):** ошибка межударных интервалов
@@ -159,9 +161,13 @@ def best_candidate(data: dict) -> str:
         return "сетка не прогонялась"
     top = grid.sort_values("MAE").iloc[0]
     base = v0_rows(data["nights"])["mae_ms"].mean()
-    gain = (base - top["MAE"]) / base * 100 if base else float("nan")
-    return (
-        f"`{top['variant_name']}` — MAE {f(top['MAE'])} мс, σ {f(top['sigma'])} мс, "
-        f"пропуски {f(top['miss'], 1)} на 1000. Против базового: "
-        f"MAE −{f(gain, 0)} %."
+    name = str(top["variant_name"]).replace("|", " / ")
+    text = (
+        f"`{name}` — MAE {f(top['MAE'])} мс, σ {f(top['sigma'])} мс, "
+        f"пропуски {f(top['miss'], 1)} на 1000."
     )
+    # Выигрыш считаем только при ненулевом базовом MAE, иначе деление на ноль.
+    if base and np.isfinite(base) and base > 0:
+        gain = (base - float(top["MAE"])) / base * 100
+        text += f" Против базового: MAE {f(-gain, 0)} %."
+    return text

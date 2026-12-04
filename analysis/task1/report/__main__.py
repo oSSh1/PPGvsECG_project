@@ -66,13 +66,18 @@ def main() -> None:
         if not OUTPUT.is_file():
             print(f"Отчёта нет: {OUTPUT}", file=sys.stderr)
             raise SystemExit(1)
+        # Сравниваем без хвостовых пробелов: они не влияют на смысл отчёта
+        # и не должны валить проверку.
+        def normalize(text: str) -> str:
+            return "\n".join(line.rstrip() for line in text.strip().splitlines())
+
         current = OUTPUT.read_text(encoding="utf-8")
-        if current.strip() == generated.strip():
+        if normalize(current) == normalize(generated):
             print("Отчёт совпадает с данными")
             return
         # Показываем первое расхождение, чтобы было видно, где именно.
-        old = current.splitlines()
-        new = generated.splitlines()
+        old = normalize(current).splitlines()
+        new = normalize(generated).splitlines()
         for i, (a, b) in enumerate(zip(old, new), start=1):
             if a != b:
                 print(f"Первое расхождение в строке {i}:", file=sys.stderr)

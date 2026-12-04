@@ -23,8 +23,30 @@ RESULTS = ROOT / "results/task1"
 CONFIG = ROOT / "analysis/config/v0.yaml"
 
 
+#: Колонки, без которых отчёт собрать нельзя. Проверяются сразу, чтобы
+#: падение было с понятным сообщением, а не KeyError в середине сборки.
+REQUIRED_NIGHTS = (
+    "night", "variant_name", "mae_ms", "jitter_sigma_ms", "missed_per_1000",
+    "extra_per_1000", "mask_share", "windows", "pat_median_ms", "pat_iqr_ms",
+    "f1", "variant_interpolation",
+)
+REQUIRED_VARIANTS = (
+    "variant", "metric", "error_mean", "mae", "loa_low", "loa_high", "windows",
+)
+
+
+def _check_columns(frame: pd.DataFrame, required: tuple[str, ...], name: str) -> None:
+    """Проверяет, что в таблице есть все нужные колонки."""
+    missing = [column for column in required if column not in frame.columns]
+    if missing:
+        raise ValueError(
+            f"В {name} нет колонок: {missing}. "
+            "Похоже, прогон сделан другой версией sweep.py."
+        )
+
+
 def load_results() -> dict:
-    """Читает CSV прогона. Отсутствие файла — ошибка, а не пустая таблица."""
+    """Читает CSV прогона. Отсутствие файла или колонки — ошибка."""
     need = ("nights_summary.csv", "variants_summary.csv")
     missing = [name for name in need if not (RESULTS / name).is_file()]
     if missing:
@@ -32,9 +54,13 @@ def load_results() -> dict:
             f"Нет файлов прогона: {missing}. Сначала: "
             "python -m analysis.task1.sweep --variants"
         )
+    nights = pd.read_csv(RESULTS / "nights_summary.csv")
+    variants = pd.read_csv(RESULTS / "variants_summary.csv")
+    _check_columns(nights, REQUIRED_NIGHTS, "nights_summary.csv")
+    _check_columns(variants, REQUIRED_VARIANTS, "variants_summary.csv")
     data = {
-        "nights": pd.read_csv(RESULTS / "nights_summary.csv"),
-        "variants": pd.read_csv(RESULTS / "variants_summary.csv"),
+        "nights": nights,
+        "variants": variants,
         "config": yaml.safe_load(CONFIG.read_text(encoding="utf-8")),
     }
     for key, name in (
@@ -48,6 +74,11 @@ def load_results() -> dict:
 
 def v0_rows(nights: pd.DataFrame) -> pd.DataFrame:
     """Строки базового варианта. По префиксу, а не по точному имени."""
+    if nights.empty:
+        raise ValueError(
+            "nights_summary.csv пустой: прогон не дал ни одной строки. "
+            "Пересчитайте: python -m analysis.task1.sweep --variants"
+        )
     mask = nights["variant_name"].astype(str).str.startswith("v0")
     if not mask.any():
         raise ValueError(
@@ -76,8 +107,16 @@ def f(value, digits: int = 2) -> str:
 
 
 def pct(value, digits: int = 1) -> str:
-    """Доля (0…1) в проценты с запятой."""
-    return f(value * 100, digits) + " %"
+    """Доля (0…1) в проценты с запятой. NaN → «—», без висячего знака %."""
+    if value is None:
+        return "—"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    if not np.isfinite(number):
+        return "—"
+    return f"{number * 100:.{digits}f}".replace(".", ",") + " %"
 
 
 def _cell(value: str) -> str:
@@ -97,8 +136,11 @@ def table(headers: list[str], rows: list[list[str]], nums: set[int] | None = Non
     return "\n".join(lines)
 
 
-def test_count() -> int:
-    """Число тестов считаем из файлов, чтобы не расходилось с реальностью."""
+def count_tests() -> int:
+    """Число тестов считаем из файлов, чтобы не расходилось с реальностью.
+
+Имя не начинается с `test_`: иначе pytest принял бы функцию за тест.
+"""
     total = 0
     for path in (ROOT / "analysis").rglob("test_*.py"):
         text = path.read_text(encoding="utf-8")
