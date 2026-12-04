@@ -19,6 +19,7 @@
 | `task1/night.py` | полный расчёт одной ночи для одного варианта |
 | `task1/sweep.py` | прогон всех ночей, сравнение вариантов, чувствительность порогов |
 | `task1/grid.py` | сетка В1 × В2 и проверка интерполяции при 175 Гц |
+| `task1/report/` | генератор отчёта: числа берутся из CSV, текст из `text.py` |
 
 Тесты лежат рядом с модулями (`test_*.py`). Старый черновик
 `pairs/pairs_logic.py` переписан как тонкая обёртка над новым алгоритмом:
@@ -38,8 +39,14 @@
 .tools/uv run python -m analysis.task1.sweep --thresholds
 .tools/uv run python -m analysis.task1.grid --b1-b2
 .tools/uv run python -m analysis.task1.grid --interp
+.tools/uv run python -m analysis.task1.report          # пересобрать отчёт
+.tools/uv run python -m analysis.task1.report --check  # сверить отчёт с данными
 .tools/uv run ruff check analysis/task1 analysis/common/pairs
 ```
+
+`report/findings.md` собирается генератором: числа берутся из `results/task1/`,
+текст живёт в `report/text.py`. Руками этот файл не правят — правка потеряется
+при следующей сборке. `--check` выходит с кодом 1, если отчёт разошёлся с данными.
 
 `night.py` печатает сводку: долю маски, число ударов, метрики внутри и вне
 маски, медиану PAT и ошибки по окнам. `--save` дополнительно пишет таблицы
