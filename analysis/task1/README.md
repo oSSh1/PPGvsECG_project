@@ -18,6 +18,7 @@
 | `task1/save.py` | выгрузка в `results/task1/` |
 | `task1/night.py` | полный расчёт одной ночи для одного варианта |
 | `task1/sweep.py` | прогон всех ночей, сравнение вариантов, чувствительность порогов |
+| `task1/grid.py` | сетка В1 × В2 и проверка интерполяции при 175 Гц |
 
 Тесты лежат рядом с модулями (`test_*.py`). Старый черновик
 `pairs/pairs_logic.py` переписан как тонкая обёртка над новым алгоритмом:
@@ -35,6 +36,8 @@
 .tools/uv run python -m analysis.task1.sweep --variants
 .tools/uv run python -m analysis.task1.sweep --variants --save-details --detail-nights p1_n01
 .tools/uv run python -m analysis.task1.sweep --thresholds
+.tools/uv run python -m analysis.task1.grid --b1-b2
+.tools/uv run python -m analysis.task1.grid --interp
 .tools/uv run ruff check analysis/task1 analysis/common/pairs
 ```
 
@@ -140,3 +143,13 @@ HF — мощность спектра RR в полосе 0,15–0,40 Гц. Эт
 
 Итоговые цифры по 11 ночам, проверка порогов и находки, которые изменили
 алгоритм, — в [`report/findings.md`](report/findings.md).
+
+## Про базовый вариант
+
+Все дефолты (`--channel`, `--rate-hz`, `--interpolation`, `--band-hz`,
+`--fiducial`) читаются из `analysis/config/v0.yaml`. Раньше в CLI были
+прописаны жёстко, и конфиг с ними расходился — теперь источник истины один.
+
+Найденные 4 декабря расхождения в `v0.yaml` исправлены:
+`fiducial` был `peak` вместо `maxd` (MAE вдвое хуже), `interpolation` был
+`none` вместо `parabola` (−13 % к точности).

@@ -143,15 +143,18 @@ def print_result(result: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("night", help="код ночи из analysis/config/nights.yaml")
-    parser.add_argument("--channel", default="best")
-    parser.add_argument("--rate-hz", type=int, default=175)
+    # Дефолты берутся из v0.yaml: конфиг должен быть единственным источником
+    # истины, иначе CLI молча считает не тот вариант, что записан в конфиге.
+    base = load_config()["ppg"]
+    parser.add_argument("--channel", default=base["channels"])
+    parser.add_argument("--rate-hz", type=int, default=base["rate_hz"])
     parser.add_argument(
         "--interpolation",
-        default="none",
+        default=base["interpolation"],
         choices=("none", "parabola", "spline", "upsample"),
     )
-    parser.add_argument("--band-hz", nargs=2, type=float, default=[0.5, 8.0])
-    parser.add_argument("--fiducial", default="maxd")
+    parser.add_argument("--band-hz", nargs=2, type=float, default=base["band_hz"])
+    parser.add_argument("--fiducial", default=base["fiducial"])
     parser.add_argument(
         "--save",
         action="store_true",
