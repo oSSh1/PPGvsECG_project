@@ -164,7 +164,7 @@ def run_variant(
     *,
     channel: str = "best",
     rate_hz: int = 175,
-    interpolation: str = "none",
+    interpolation: str = "parabola",
     band_hz: tuple[float, float] = (0.5, 8),
     fiducial: str = "maxd",
 ) -> dict:

@@ -73,7 +73,7 @@ def run_night(
     *,
     channel: str = "best",
     rate_hz: int = 175,
-    interpolation: str = "none",
+    interpolation: str = "parabola",
     band_hz: tuple[float, float] = (0.5, 8),
     fiducial: str = "maxd",
     cfg: dict | None = None,

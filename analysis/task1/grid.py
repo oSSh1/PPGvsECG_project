@@ -82,6 +82,9 @@ def b1_b2(nights: list[str], *, save: bool = True) -> pd.DataFrame:
     for night in nights:
         data = prepare_night(night, cfg)
         for fiducial, band in itertools.product(FIDUCIALS, BANDS):
+            # В сетке В1 × В2 интерполяция намеренно выключена: изолируем
+            # эффект точки и полосы. Влияние интерполяции меряется отдельно
+            # в `interp()`. Это не расхождение с конфигом, а условие опыта.
             result = _run(
                 data, fiducial=fiducial, band=band, interpolation="none"
             )

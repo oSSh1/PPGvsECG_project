@@ -28,8 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 #: Варианты для сравнения шагов В1–В4. Меняется один шаг за раз от v0.
 VARIANTS: dict[str, dict] = {
-    "v0 (best/175/none/maxd/0.5-8)": {
-        "channel": "best", "rate_hz": 175, "interpolation": "none",
+    # Базовый вариант должен совпадать с v0.yaml: параметры читаются из него,
+    # иначе сравнение вариантов идёт от не того, что записано в конфиге.
+    "v0 (best/175/parabola/maxd/0.5-8)": {
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "maxd",
     },
     # В1: опорная точка
@@ -91,7 +93,7 @@ def run_nights(
     *,
     channel: str = "best",
     rate_hz: int = 175,
-    interpolation: str = "none",
+    interpolation: str = "parabola",
     band_hz: tuple[float, float] = (0.5, 8),
     fiducial: str = "maxd",
     save: bool = True,
