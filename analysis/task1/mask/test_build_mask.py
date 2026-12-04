@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from analysis.conftest import mask_config
 from analysis.task1.mask.build_mask import (
     build_mask,
     ectopic_beat_indices,
@@ -44,6 +45,7 @@ def test_all_conditions_true_gives_full_mask():
         ppg_quality_gaps=pd.DataFrame(columns=["start_ns", "end_ns"]),
         r_peaks_ns=r,
         normality_rr=np.ones(len(r), dtype=int),
+        cfg=mask_config(),
     )
     assert result["candidate"].all()
 
@@ -62,6 +64,7 @@ def test_each_condition_removes_its_seconds():
         ppg_quality_gaps=empty,
         r_peaks_ns=r,
         normality_rr=np.ones(len(r), dtype=int),
+        cfg=mask_config(),
     )
     assert not result["candidate"].iloc[10:20].any()
     assert result["candidate"].iloc[:10].all()
@@ -73,6 +76,7 @@ def test_each_condition_removes_its_seconds():
         ppg_quality_gaps=empty,
         r_peaks_ns=r,
         normality_rr=np.ones(len(r), dtype=int),
+        cfg=mask_config(),
     )
     assert not result["candidate"].any()
 
@@ -86,10 +90,10 @@ def test_ectopic_cuts_neighbours():
     normality = np.ones(len(r), dtype=int)
     normality[15] = 0  # RR-интервал, заканчивающийся на 15-м ударе, подозрителен
 
-    ectopic = ectopic_beat_indices(r, normality)
+    ectopic = ectopic_beat_indices(r, normality, short_factor=0.8, pause_factor=1.2)
     assert 15 in ectopic
 
-    windows = ectopic_intervals(r, ectopic, margin_beats=2)
+    windows = ectopic_intervals(r, ectopic, 2, max_rr_factor=1.5)
     assert len(windows) >= 1
     assert windows["start_ns"].iloc[0] <= r[13]
     assert windows["end_ns"].iloc[0] >= r[15]
@@ -100,14 +104,14 @@ def test_ectopic_rr_shape_detects_even_without_labels():
     r = regular_beats(20).copy()
     r[10] = r[9] + 350 * 1_000_000  # короткий интервал перед 10-м ударом
     r[11] = r[10] + 1200 * 1_000_000  # компенсаторная пауза после него
-    ectopic = ectopic_beat_indices(r, np.ones(len(r), dtype=int))
+    ectopic = ectopic_beat_indices(r, np.ones(len(r), dtype=int), short_factor=0.8, pause_factor=1.2)
     assert 10 in ectopic
 
 
 def test_normal_rhythm_has_no_ectopics():
     """Ровный ритм не должен вырезаться."""
     r = regular_beats(60)
-    ectopic = ectopic_beat_indices(r, np.ones(len(r), dtype=int))
+    ectopic = ectopic_beat_indices(r, np.ones(len(r), dtype=int), short_factor=0.8, pause_factor=1.2)
     assert ectopic.size == 0
 
 
@@ -116,7 +120,7 @@ def test_ectopic_window_stops_at_detection_gap():
     r = regular_beats(20).copy()
     r[10:] += 2 * 3600 * NS  # потеряли два часа записи
     ectopic = np.array([9, 10], dtype=np.int64)
-    windows = ectopic_intervals(r, ectopic, margin_beats=2)
+    windows = ectopic_intervals(r, ectopic, 2, max_rr_factor=1.5)
     longest = (windows["end_ns"] - windows["start_ns"]).max() / NS
     assert longest < 60
 
@@ -141,6 +145,7 @@ def test_intervals_merge_back():
         ppg_quality_gaps=empty,
         r_peaks_ns=r,
         normality_rr=np.ones(len(r), dtype=int),
+        cfg=mask_config(),
     )
     intervals = mask_to_intervals(result)
     assert len(intervals) == 2
@@ -157,6 +162,7 @@ def test_summary_counts_beats_inside():
         ppg_quality_gaps=empty,
         r_peaks_ns=r,
         normality_rr=np.ones(len(r), dtype=int),
+        cfg=mask_config(),
     )
     stats = summarize(result, r)
     assert stats["candidate_share"] == pytest.approx(1.0)
@@ -166,6 +172,7 @@ def test_summary_counts_beats_inside():
 def test_missing_columns_raise():
     with pytest.raises(KeyError):
         build_mask(
+            cfg=mask_config(),
             common_mask=pd.DataFrame({"start_ns": [0], "end_ns": [NS]}),
             ecg_quality_gaps=None,
             ppg_quality_gaps=None,
@@ -188,6 +195,7 @@ def test_merge_close_glues_short_gaps():
         ppg_quality_gaps=empty,
         r_peaks_ns=r,
         normality_rr=np.ones(len(r), dtype=int),
+        cfg=mask_config(),
     )
     without = mask_to_intervals(result)
     with_merge = mask_to_intervals(result, merge_gap_s=10)

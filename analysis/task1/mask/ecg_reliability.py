@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
@@ -19,34 +21,50 @@ from analysis.common.ecg.detector import ecg_to_chunks
 
 NS_PER_MS = 1_000_000
 
-#: Согласие детекторов: удар надёжен, если оба нашли его в пределах ± мс.
-DEFAULT_TOLERANCE_MS = 20
+@dataclass(frozen=True)
+class ReliabilityConfig:
+    """Настройки второго детектора ЭКГ. Только из `v0.yaml`.
 
-#: Правдоподобные границы RR для второго детектора, мс. Во сне пульс обычно
-#: 40–100 уд/мин, то есть RR 600–1500 мс; границы взяты с запасом. Если медиана
-#: RR участка вне них, детектор сорвался, и его мнение не используется.
-#: Слишком широкие границы опасны: на шумном участке `p1_n03` `sleepecg` дал
-#: 34 тыс. ударов с медианой 353 мс — формально правдоподобно, фактически мусор.
-MIN_RR_MS = 450
-MAX_RR_MS = 2000
+    Дефолтов нет: правило проекта — все пороги в одном файле настроек.
+    """
 
-#: На каком числе ударов проверяется правдоподобность ритма.
-MIN_BEATS_FOR_CHECK = 20
+    tolerance_ms: int
+    min_rr_ms: int
+    max_rr_ms: int
+    min_beats: int
+    min_pairs: int
+    max_shift_ms: int
+    shift_block_s: float
 
-#: Сколько пар нужно, чтобы оценить систематический сдвиг между детекторами.
-MIN_PAIRS_FOR_SHIFT = 30
+    @classmethod
+    def from_config(cls, ecg: dict) -> ReliabilityConfig:
+        """Собирает настройки из раздела `ecg` файла `v0.yaml`."""
+        if not ecg:
+            raise KeyError("В v0.yaml нет раздела ecg")
+        required = (
+            "detector_agreement_ms",
+            "second_detector_min_rr_ms",
+            "second_detector_max_rr_ms",
+            "second_detector_min_beats",
+            "second_detector_min_pairs",
+            "second_detector_max_shift_ms",
+            "second_detector_shift_block_s",
+        )
+        missing = [key for key in required if ecg.get(key) is None]
+        if missing:
+            raise KeyError(f"В разделе ecg нет полей: {missing}")
+        return cls(
+            tolerance_ms=int(ecg["detector_agreement_ms"]),
+            min_rr_ms=int(ecg["second_detector_min_rr_ms"]),
+            max_rr_ms=int(ecg["second_detector_max_rr_ms"]),
+            min_beats=int(ecg["second_detector_min_beats"]),
+            min_pairs=int(ecg["second_detector_min_pairs"]),
+            max_shift_ms=int(ecg["second_detector_max_shift_ms"]),
+            shift_block_s=float(ecg["second_detector_shift_block_s"]),
+        )
 
-#: Ограничение на оцениваемый сдвиг, мс: больше — это уже не сдвиг точки, а сбой.
-MAX_SHIFT_MS = 150
 
-#: Шаг локальной оценки сдвига, с. Детектор может «перещёлкнуться» с вершины R на
-#: начало QRS посреди ночи (`p1_n05`: 15193 удара со сдвигом −55 мс и 14152 со
-#: сдвигом 0 мс). Одна медиана на ночь садится между двумя пиками и не описывает
-#: ни один из них.
-SHIFT_BLOCK_S = 300
-
-
-def plausible_rhythm(peaks_ns, *, min_rr_ms=MIN_RR_MS, max_rr_ms=MAX_RR_MS) -> bool:
+def plausible_rhythm(peaks_ns, *, min_rr_ms: int, max_rr_ms: int, min_beats: int) -> bool:
     """Похож ли ряд ударов на настоящий ритм.
 
     На шумном участке `sleepecg` может выдать вдвое больше ударов с медианой RR
@@ -54,7 +72,7 @@ def plausible_rhythm(peaks_ns, *, min_rr_ms=MIN_RR_MS, max_rr_ms=MAX_RR_MS) -> b
     смешивать с основным детектором: иначе «надёжными» окажутся случайные удары.
     """
     peaks = np.asarray(peaks_ns, dtype=np.int64)
-    if peaks.size < MIN_BEATS_FOR_CHECK:
+    if peaks.size < min_beats:
         return False
     rr = np.diff(peaks) / NS_PER_MS
     if rr.size == 0:
@@ -67,6 +85,7 @@ def sleepecg_peaks_ns(
     ecg_data: pd.DataFrame,
     gaps: pd.DataFrame,
     fs_hz: float,
+    cfg: ReliabilityConfig,
     *,
     check_rhythm: bool = True,
 ) -> np.ndarray:
@@ -91,7 +110,12 @@ def sleepecg_peaks_ns(
         indices = np.asarray(indices, dtype=np.int64)
         indices = indices[(indices >= 0) & (indices < len(t_ns))]
         peaks = np.asarray(t_ns, dtype=np.int64)[indices]
-        if check_rhythm and not plausible_rhythm(peaks):
+        if check_rhythm and not plausible_rhythm(
+            peaks,
+            min_rr_ms=cfg.min_rr_ms,
+            max_rr_ms=cfg.max_rr_ms,
+            min_beats=cfg.min_beats,
+        ):
             dropped += 1
             continue
         result.append(peaks)
@@ -100,7 +124,7 @@ def sleepecg_peaks_ns(
     return np.sort(np.concatenate(result))
 
 
-def nearest_offsets_ms(first_ns, second_ns, *, max_ms: int = MAX_SHIFT_MS) -> np.ndarray:
+def nearest_offsets_ms(first_ns, second_ns, *, max_ms: int) -> np.ndarray:
     """Для каждого удара `first_ns` — смещение до ближайшего удара `second_ns`, мс.
 
     Только пары в пределах `max_ms`: остальное — не «сдвиг точки», а промах.
@@ -118,7 +142,7 @@ def nearest_offsets_ms(first_ns, second_ns, *, max_ms: int = MAX_SHIFT_MS) -> np
     return offset[np.abs(offset) <= max_ms]
 
 
-def estimate_shift_ms(first_ns, second_ns, *, max_ms: int = MAX_SHIFT_MS) -> float:
+def estimate_shift_ms(first_ns, second_ns, *, max_ms: int, min_pairs: int) -> float:
     """Систематический сдвиг между детекторами, мс.
 
     Детекторы отмечают разные точки одного комплекса: основной ставит удар на
@@ -127,7 +151,7 @@ def estimate_shift_ms(first_ns, second_ns, *, max_ms: int = MAX_SHIFT_MS) -> flo
     «подтверждёнными» оказывались бы 0–18 % вместо 100 %.
     """
     offsets = nearest_offsets_ms(first_ns, second_ns, max_ms=max_ms)
-    if offsets.size < MIN_PAIRS_FOR_SHIFT:
+    if offsets.size < min_pairs:
         return np.nan
     return float(np.median(offsets))
 
@@ -135,9 +159,7 @@ def estimate_shift_ms(first_ns, second_ns, *, max_ms: int = MAX_SHIFT_MS) -> flo
 def local_shift_ms(
     first_ns,
     second_ns,
-    *,
-    block_s: float = SHIFT_BLOCK_S,
-    max_ms: int = MAX_SHIFT_MS,
+    cfg: ReliabilityConfig,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Локальный сдвиг по блокам времени: `(начало блока, сдвиг)`.
 
@@ -149,7 +171,7 @@ def local_shift_ms(
     if first.size == 0 or second.size == 0:
         return np.empty(0, dtype=np.int64), np.empty(0)
 
-    block_ns = int(block_s * 1e9)
+    block_ns = int(cfg.shift_block_s * 1e9)
     start = int(first[0])
     stop = int(first[-1]) + 1
     starts = np.arange(start, stop, block_ns, dtype=np.int64)
@@ -159,9 +181,11 @@ def local_shift_ms(
         hi = lo + block_ns
         left = np.searchsorted(first, lo, side="left")
         right = np.searchsorted(first, hi, side="left")
-        if right - left < MIN_PAIRS_FOR_SHIFT:
+        if right - left < cfg.min_pairs:
             continue
-        shifts[k] = estimate_shift_ms(first[left:right], second, max_ms=max_ms)
+        shifts[k] = estimate_shift_ms(
+            first[left:right], second, max_ms=cfg.max_shift_ms, min_pairs=cfg.min_pairs
+        )
 
     # Пропуски заполняются ближайшим известным сдвигом.
     known = np.flatnonzero(np.isfinite(shifts))
@@ -175,8 +199,8 @@ def local_shift_ms(
 def agree(
     first_ns,
     second_ns,
+    cfg: ReliabilityConfig,
     *,
-    tolerance_ms: int = DEFAULT_TOLERANCE_MS,
     shift_ms: float | None = None,
 ) -> np.ndarray:
     """Для каждого удара `first_ns`: нашёл ли его `second_ns` в пределах допуска.
@@ -192,11 +216,11 @@ def agree(
     if second.size == 0:
         return np.zeros(first.size, dtype=bool)
 
-    tolerance = tolerance_ms * NS_PER_MS
+    tolerance = cfg.tolerance_ms * NS_PER_MS
     if shift_ms is not None and np.isfinite(shift_ms):
         offsets = np.full(first.size, round(shift_ms * NS_PER_MS), dtype=np.int64)
     else:
-        starts, shifts = local_shift_ms(first, second)
+        starts, shifts = local_shift_ms(first, second, cfg)
         if not len(starts):
             offsets = np.zeros(first.size, dtype=np.int64)
         else:
@@ -215,8 +239,7 @@ def reliable_beats(
     gaps: pd.DataFrame,
     fs_hz: float,
     r_peaks_ns,
-    *,
-    tolerance_ms: int = DEFAULT_TOLERANCE_MS,
+    cfg: ReliabilityConfig,
 ) -> np.ndarray:
     """Пометка «удару можно верить» для каждого удара основного детектора.
 
@@ -224,11 +247,11 @@ def reliable_beats(
     **неподтверждёнными**. Это честнее, чем считать их надёжными по молчанию:
     «нет данных» не превращается в «всё хорошо».
     """
-    second = sleepecg_peaks_ns(ecg_data, gaps, fs_hz)
-    return agree(r_peaks_ns, second, tolerance_ms=tolerance_ms)
+    second = sleepecg_peaks_ns(ecg_data, gaps, fs_hz, cfg)
+    return agree(r_peaks_ns, second, cfg)
 
 
-def agreement_summary(first_ns, second_ns, *, tolerance_ms: int = DEFAULT_TOLERANCE_MS) -> dict:
+def agreement_summary(first_ns, second_ns, cfg: ReliabilityConfig) -> dict:
     """Доля надёжных ударов и согласие двух детекторов.
 
     `share_reliable` — какая часть ударов основного детектора подтверждена.
@@ -238,9 +261,11 @@ def agreement_summary(first_ns, second_ns, *, tolerance_ms: int = DEFAULT_TOLERA
     """
     first = np.asarray(first_ns, dtype=np.int64)
     second = np.asarray(second_ns, dtype=np.int64)
-    shift = estimate_shift_ms(first, second)
-    confirmed = int(agree(first, second, tolerance_ms=tolerance_ms, shift_ms=shift).sum())
-    back = int(agree(second, first, tolerance_ms=tolerance_ms, shift_ms=-shift if np.isfinite(shift) else None).sum())
+    shift = estimate_shift_ms(first, second, max_ms=cfg.max_shift_ms, min_pairs=cfg.min_pairs)
+    confirmed = int(agree(first, second, cfg, shift_ms=shift).sum())
+    back = int(
+        agree(second, first, cfg, shift_ms=-shift if np.isfinite(shift) else None).sum()
+    )
     return {
         "first": int(first.size),
         "second": int(second.size),

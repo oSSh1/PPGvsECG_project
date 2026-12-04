@@ -35,12 +35,18 @@ def find_pairs(
     p_ns = np.asarray(ppg_peaks, dtype=np.int64)
     pat_ms = np.full(len(r_ns), float(expected_pat))
 
-    table = match_beats(
-        r_ns,
-        p_ns,
-        config=PairConfig(window_ms=int(window)),
-        pat_ms=pat_ms,
-    )
+    # Старый интерфейс: дефолтов в коде нет, поэтому собираем PairConfig
+    # явно. Значения вне аргументов функции берутся из v0.yaml.
+    from pathlib import Path as _Path
+
+    import yaml as _yaml
+
+    root = _Path(__file__).resolve().parents[3]
+    pairs_cfg = _yaml.safe_load(
+        (root / "analysis/config/v0.yaml").read_text(encoding="utf-8")
+    )["pairs"]
+    config = PairConfig.from_config({**pairs_cfg, "window_ms": int(window)})
+    table = match_beats(r_ns, p_ns, config=config, pat_ms=pat_ms)
     return pd.DataFrame(
         {
             "r_peak": table["r_peak_ns"],

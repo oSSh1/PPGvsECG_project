@@ -5,9 +5,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from analysis.conftest import window_config
 from analysis.task1.metrics.windows.metrics import (
-    WindowConfig,
-    beats_in_windows,
+        beats_in_windows,
     build_windows,
     compare_segments,
     heart_rate_bpm,
@@ -34,7 +34,7 @@ def test_build_windows_cuts_full_windows_only():
     intervals = pd.DataFrame(
         {"start_ns": [0], "end_ns": [12 * 60 * NS], "duration_s": [720.0]}
     )
-    windows = build_windows(intervals, cfg=WindowConfig(window_min=5))
+    windows = build_windows(intervals, cfg=window_config(hrv_window_min=5))
     assert len(windows) == 2
     assert (windows["duration_s"] == 300.0).all()
 
@@ -43,7 +43,7 @@ def test_partial_tail_is_dropped():
     intervals = pd.DataFrame(
         {"start_ns": [0], "end_ns": [7 * 60 * NS], "duration_s": [420.0]}
     )
-    windows = build_windows(intervals, cfg=WindowConfig(window_min=5))
+    windows = build_windows(intervals, cfg=window_config(hrv_window_min=5))
     assert len(windows) == 1
 
 
@@ -175,7 +175,7 @@ def test_compare_segments_identical_series_has_zero_diff():
         {"start_ns": [int(beats[0])], "end_ns": [int(beats[-1]) + NS]}
     )
     segments = [segments_from_pairs(pairs, int(beats[0]), int(beats[-1]) + NS)]
-    table = compare_segments(segments, windows)
+    table = compare_segments(segments, windows, cfg=window_config())
     assert table["diff_heart_rate_bpm"].iloc[0] == pytest.approx(0.0, abs=1e-6)
     assert table["diff_rmssd_ms"].iloc[0] == pytest.approx(0.0, abs=1e-6)
     assert table["in_mask"].all()
@@ -199,7 +199,7 @@ def test_removed_share_disables_window():
         segments,
         windows,
         removed_share=pd.Series([0.5]),
-        cfg=WindowConfig(max_removed_beats_share=0.1),
+        cfg=window_config(max_removed_beats_share=0.1),
     )
     assert not table["in_mask"].iloc[0]
 
@@ -239,7 +239,7 @@ def test_summary_reports_bias_and_loa():
         }
     )
     segments = [segments_from_pairs(pairs, int(beats[0]), int(beats[-1]) + NS)]
-    table = compare_segments(segments, windows)
+    table = compare_segments(segments, windows, cfg=window_config())
     summary = summarize_windows(table)
     rmssd = summary.loc[summary["metric"] == "rmssd_ms"].iloc[0]
     assert np.isfinite(rmssd["error_mean"])
@@ -260,7 +260,7 @@ def test_variant_summary_pools_windows_across_nights():
         }
     )
     segments = [segments_from_pairs(pairs, int(beats[0]), int(beats[-1]) + NS)]
-    table = compare_segments(segments, windows)
+    table = compare_segments(segments, windows, cfg=window_config())
 
     results = {
         "ночь 1": {"windows": table},

@@ -26,22 +26,41 @@ NS = 1_000_000_000
 
 @dataclass(frozen=True)
 class MaskConfig:
-    """Настройки маски. По умолчанию — значения из `v0.yaml`."""
+    """Настройки маски. Значения берутся только из `v0.yaml`.
+
+    Дефолтов нет: правило проекта — все пороги в одном файле настроек.
+    """
 
     #: Сколько ударов до и после экстрасистолы вырезать.
-    ectopic_margin_beats: int = 2
+    ectopic_margin_beats: int
     #: Короткий RR: короче этой доли медианы.
-    short_rr_factor: float = 0.8
+    short_rr_factor: float
     #: Компенсаторная пауза: длиннее этой доли медианы.
-    pause_rr_factor: float = 1.2
+    pause_rr_factor: float
+    #: Во сколько раз RR должен превысить медиану, чтобы считаться разрывом.
+    max_rr_factor: float
 
     @classmethod
     def from_config(cls, cfg: dict | None = None) -> MaskConfig:
-        cfg = cfg or {}
+        """Собирает настройки из раздела `mask` файла `v0.yaml`."""
+        if not cfg:
+            raise KeyError(
+                "В v0.yaml нет раздела mask: пороги экстрасистол обязательны"
+            )
+        required = (
+            "ectopic_margin_beats",
+            "short_rr_factor",
+            "pause_rr_factor",
+            "max_rr_factor",
+        )
+        missing = [key for key in required if cfg.get(key) is None]
+        if missing:
+            raise KeyError(f"В разделе mask нет полей: {missing}")
         return cls(
-            ectopic_margin_beats=int(cfg.get("ectopic_margin_beats", 2)),
-            short_rr_factor=float(cfg.get("short_rr_factor", 0.8)),
-            pause_rr_factor=float(cfg.get("pause_rr_factor", 1.2)),
+            ectopic_margin_beats=int(cfg["ectopic_margin_beats"]),
+            short_rr_factor=float(cfg["short_rr_factor"]),
+            pause_rr_factor=float(cfg["pause_rr_factor"]),
+            max_rr_factor=float(cfg["max_rr_factor"]),
         )
 
 
@@ -77,8 +96,8 @@ def ectopic_beat_indices(
     *,
     tolerance: float = 0.3,
     min_rr: int = 1,
-    short_factor: float = 0.8,
-    pause_factor: float = 1.2,
+    short_factor: float,
+    pause_factor: float,
 ) -> np.ndarray:
     """Индексы ударов, которые являются экстрасистолами.
 
@@ -119,9 +138,9 @@ def ectopic_beat_indices(
 def ectopic_intervals(
     r_peaks_ns: np.ndarray,
     ectopic: np.ndarray,
-    margin_beats: int = 2,
+    margin_beats: int,
     *,
-    max_rr_factor: float = 1.5,
+    max_rr_factor: float,
 ) -> pd.DataFrame:
     """Временные окна ударов, которые надо вырезать вокруг экстрасистол.
 
@@ -174,7 +193,8 @@ def build_mask(
     `candidate` — итог: пересечение всех условий. `False` у секунды означает
     «сравнивать нельзя», а не «плохо».
     """
-    cfg = cfg or MaskConfig()
+    if cfg is None:
+        raise ValueError("Нужен MaskConfig из v0.yaml: дефолтов в коде нет")
     if common_mask is None or len(common_mask) == 0:
         raise ValueError("Нужна посекундная общая маска: пустая таблица")
     required = {"start_ns", "end_ns", "sleep_window", "motion_rest_final"}
@@ -201,7 +221,10 @@ def build_mask(
         pause_factor=cfg.pause_rr_factor,
     )
     ectopic_ns = ectopic_intervals(
-        r_peaks_ns, ectopic, cfg.ectopic_margin_beats
+        r_peaks_ns,
+        ectopic,
+        cfg.ectopic_margin_beats,
+        max_rr_factor=cfg.max_rr_factor,
     )
     bad_ectopic = intervals_to_seconds_mask(ectopic_ns, start_ns, end_ns)
 

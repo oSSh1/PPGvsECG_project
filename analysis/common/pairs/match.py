@@ -21,46 +21,49 @@ import pandas as pd
 
 NS_PER_MS = 1_000_000
 
-#: Поиск первичной оценки PAT: удар ФПГ ищется в этом окне вокруг R-зубца.
-INITIAL_PAT_WINDOW_MS = 600
-
-#: Границы правдоподобного PAT, мс. Ноль и небольшие отрицательные значения
-#: нужны для проверки «ЭКГ против ЭКГ», где сопоставляются два детектора.
-MIN_PAT_MS = -50
-MAX_PAT_MS = 500
-
-#: Сколько соседних ударов нужно, чтобы оценить медиану PAT.
-MIN_PAT_SAMPLES = 5
-
-#: Длина окна скользящей медианы PAT по умолчанию, с (при `null` в `v0.yaml`).
-DEFAULT_PAT_WINDOW_S = 300.0
-
-
 @dataclass(frozen=True)
 class PairConfig:
-    """Настройки поиска пар. Значения по умолчанию — из `v0.yaml`."""
+    """Настройки поиска пар. Значения берутся только из `v0.yaml`.
 
-    window_ms: int = 150
-    pat_median_window_s: float = 300.0
-    min_pat_ms: int = MIN_PAT_MS
-    max_pat_ms: int = MAX_PAT_MS
-    initial_window_ms: int = INITIAL_PAT_WINDOW_MS
+    Дефолтов нет намеренно: правило проекта — все пороги в одном файле
+    настроек, а не в коде. Если поля нет в YAML, это ошибка, а не повод
+    подставить значение по умолчанию.
+    """
+
+    window_ms: int
+    pat_median_window_s: float
+    min_pat_ms: int
+    max_pat_ms: int
+    initial_window_ms: int
+    min_pat_samples: int
 
     @classmethod
     def from_config(cls, pairs: dict) -> PairConfig:
         """Собирает настройки из раздела `pairs` файла `v0.yaml`.
 
-        `pat_median_window` пока `null` в конфиге: тогда берётся значение по
-        умолчанию 300 с. После проверки чувствительности оно фиксируется в YAML.
+        Отсутствие обязательного поля — ошибка: молчаливая подстановка
+        скрыла бы, что конфиг неполный.
         """
-        pat_window = pairs.get("pat_median_window")
+        required = (
+            "window_ms",
+            "pat_median_window",
+            "min_pat_ms",
+            "max_pat_ms",
+            "initial_pat_window_ms",
+            "min_pat_samples",
+        )
+        missing = [key for key in required if pairs.get(key) is None]
+        if missing:
+            raise KeyError(
+                f"В разделе pairs нет обязательных полей: {missing}"
+            )
         return cls(
             window_ms=int(pairs["window_ms"]),
-            pat_median_window_s=(
-                DEFAULT_PAT_WINDOW_S if pat_window is None else float(pat_window)
-            ),
-            min_pat_ms=int(pairs.get("min_pat_ms", MIN_PAT_MS)),
-            max_pat_ms=int(pairs.get("max_pat_ms", MAX_PAT_MS)),
+            pat_median_window_s=float(pairs["pat_median_window"]),
+            min_pat_ms=int(pairs["min_pat_ms"]),
+            max_pat_ms=int(pairs["max_pat_ms"]),
+            initial_window_ms=int(pairs["initial_pat_window_ms"]),
+            min_pat_samples=int(pairs["min_pat_samples"]),
         )
 
 
@@ -91,9 +94,10 @@ def sliding_pat_ms(
     p_ns: np.ndarray,
     *,
     window_s: float,
-    initial_window_ms: int = INITIAL_PAT_WINDOW_MS,
-    min_pat_ms: int = MIN_PAT_MS,
-    max_pat_ms: int = MAX_PAT_MS,
+    initial_window_ms: int,
+    min_pat_ms: int,
+    max_pat_ms: int,
+    min_pat_samples: int,
 ) -> np.ndarray:
     """Скользящая медиана PAT для каждого R-зубца.
 
@@ -112,7 +116,7 @@ def sliding_pat_ms(
         lo = np.searchsorted(r_ns, t - half_ns, side="left")
         hi = np.searchsorted(r_ns, t + half_ns, side="right")
         local = delay[lo:hi][ok[lo:hi]]
-        if local.size >= MIN_PAT_SAMPLES:
+        if local.size >= min_pat_samples:
             pat[i] = float(np.median(local))
         elif ok[i]:
             # Слишком короткий участок: берём собственную оценку.
@@ -214,7 +218,11 @@ def match_beats(
     Порядок строк — по времени. ``miss`` — браслет потерял удар,
     ``extra`` — браслет нашёл удар, которому нет пары на ЭКГ.
     """
-    cfg = config or PairConfig()
+    if config is None:
+        raise ValueError(
+            "Нужен PairConfig из v0.yaml: дефолтов в коде нет"
+        )
+    cfg = config
     r_ns = _as_ns(ecg_ns)
     p_ns = _as_ns(ppg_ns)
 
@@ -229,6 +237,7 @@ def match_beats(
             initial_window_ms=cfg.initial_window_ms,
             min_pat_ms=cfg.min_pat_ms,
             max_pat_ms=cfg.max_pat_ms,
+            min_pat_samples=cfg.min_pat_samples,
         )
     else:
         pat_ms = np.asarray(pat_ms, dtype=float)

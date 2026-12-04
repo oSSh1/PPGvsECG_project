@@ -30,7 +30,10 @@ import yaml
 
 from analysis.common.pairs.match import PairConfig
 from analysis.task1.cache import NightData, prepare_night, run_variant
-from analysis.task1.mask.ecg_reliability import agreement_summary
+from analysis.task1.mask.ecg_reliability import (
+    ReliabilityConfig,
+    agreement_summary,
+)
 from analysis.task1.metrics.beats.metrics import (
     f1_score,
     jitter_sigma_ms,
@@ -91,7 +94,9 @@ def run_night(
         band_hz=band_hz,
         fiducial=fiducial,
     )
-    result["ecg_reliable"] = agreement_summary(data.r_peaks, data.second_peaks)
+    result["ecg_reliable"] = agreement_summary(
+        data.r_peaks, data.second_peaks, ReliabilityConfig.from_config(cfg["ecg"])
+    )
     result["config"] = asdict(PairConfig.from_config(cfg["pairs"]))
     masked = result["beat_metrics_masked"]
     masked["jitter_sigma_ms"] = jitter_sigma_ms(result["pairs_in_mask"])

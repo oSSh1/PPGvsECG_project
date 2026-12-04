@@ -28,37 +28,47 @@ ROOT = Path(__file__).resolve().parents[2]
 
 #: Варианты для сравнения шагов В1–В4. Меняется один шаг за раз от v0.
 VARIANTS: dict[str, dict] = {
-    # Базовый вариант должен совпадать с v0.yaml: параметры читаются из него,
-    # иначе сравнение вариантов идёт от не того, что записано в конфиге.
-    "v0 (best/175/parabola/maxd/0.5-8)": {
+    # Базовый вариант читается из v0.yaml. ВАЖНО: все остальные варианты
+    # отличаются от него ОДНИМ шагом, включая интерполяцию. Иначе сравнение
+    # нечестное: v0 на параболе, а В2 и В4 на none — и выигрыш В2 частично
+    # объясняется не полосой, а тем, что там нет параболы.
+    "v0 (базовый из v0.yaml)": {
         "channel": "best", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "maxd",
     },
     # В1: опорная точка
     "B1 peak": {
-        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "peak",
     },
     "B1 onset": {
-        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "onset",
+    },
+    "B1 midpoint": {
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
+        "band_hz": (0.5, 8), "fiducial": "midpoint",
     },
     # В2: полоса фильтра
     "B2 0.5-4": {
-        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 4), "fiducial": "maxd",
     },
     "B2 0.3-8": {
-        "channel": "best", "rate_hz": 175, "interpolation": "none",
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.3, 8), "fiducial": "maxd",
     },
-    # В3: частота и интерполяция
-    "B3 44 none": {
-        "channel": "best", "rate_hz": 44, "interpolation": "none",
-        "band_hz": (0.5, 8), "fiducial": "maxd",
+    "B2 0.3-4": {
+        "channel": "best", "rate_hz": 175, "interpolation": "parabola",
+        "band_hz": (0.3, 4), "fiducial": "maxd",
     },
+    # В3: частота и интерполяция
     "B3 44 parabola": {
         "channel": "best", "rate_hz": 44, "interpolation": "parabola",
+        "band_hz": (0.5, 8), "fiducial": "maxd",
+    },
+    "B3 44 none": {
+        "channel": "best", "rate_hz": 44, "interpolation": "none",
         "band_hz": (0.5, 8), "fiducial": "maxd",
     },
     "B3 25 parabola": {
@@ -67,15 +77,15 @@ VARIANTS: dict[str, dict] = {
     },
     # В4: каналы
     "B4 mean": {
-        "channel": "mean", "rate_hz": 175, "interpolation": "none",
+        "channel": "mean", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "maxd",
     },
     "B4 median": {
-        "channel": "median", "rate_hz": 175, "interpolation": "none",
+        "channel": "median", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "maxd",
     },
     "B4 snr": {
-        "channel": "snr", "rate_hz": 175, "interpolation": "none",
+        "channel": "snr", "rate_hz": 175, "interpolation": "parabola",
         "band_hz": (0.5, 8), "fiducial": "maxd",
     },
 }

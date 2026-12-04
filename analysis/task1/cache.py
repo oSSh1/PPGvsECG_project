@@ -20,6 +20,7 @@ from analysis.common.ppg.run import ppg_quality_intervals, process_ppg_night
 from analysis.common.sync.sync import load_stream
 from analysis.task1.mask.build_mask import MaskConfig, build_mask, mask_to_intervals
 from analysis.task1.mask.ecg_reliability import (
+    ReliabilityConfig,
     agree,
     agreement_summary,
     sleepecg_peaks_ns,
@@ -126,8 +127,9 @@ def prepare_night(night: str, cfg: dict) -> NightData:
             "values": np.asarray(ecg["values"]).ravel(),
         }
     )
-    second = sleepecg_peaks_ns(ecg_frame, ecg["gaps"], ecg["fs_hz"])
-    reliable = agree(r_peaks, second)
+    rel_cfg = ReliabilityConfig.from_config(cfg["ecg"])
+    second = sleepecg_peaks_ns(ecg_frame, ecg["gaps"], ecg["fs_hz"], rel_cfg)
+    reliable = agree(r_peaks, second, rel_cfg)
 
     ppg_gaps = ppg_quality_intervals(night)
     mask = build_mask(
@@ -217,7 +219,9 @@ def run_variant(
         "mask_stats": data.mask_stats,
         "ecg_beats": int(data.r_peaks.size),
         "ppg_beats": int(np.asarray(ppg_beats).size),
-        "ecg_reliable": agreement_summary(data.r_peaks, data.second_peaks),
+        "ecg_reliable": agreement_summary(
+            data.r_peaks, data.second_peaks, ReliabilityConfig.from_config(data.cfg["ecg"])
+        ),
         "pairs": pairs,
         "pairs_in_mask": pairs_in_mask,
         "beat_metrics_all": beat_metrics(pairs),

@@ -187,7 +187,10 @@ def jitter_sigma_ms(pairs: pd.DataFrame) -> float:
 
 
 def p20_share(pairs: pd.DataFrame, *, threshold_ms: float = 20.0) -> float:
-    """Доля интервалов с ошибкой меньше `threshold_ms` (метрика P20)."""
+    """Доля интервалов с ошибкой меньше `threshold_ms` (метрика P20).
+
+    Порог по умолчанию совпадает с `ecg.exact_interval_ms` из `v0.yaml`.
+    """
     errors = interval_errors_ms(pairs)
     if errors.size == 0:
         return np.nan

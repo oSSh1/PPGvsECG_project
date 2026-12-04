@@ -23,36 +23,31 @@ HF_BAND_HZ = (0.15, 0.40)
 #: Частота интерполяции RR при расчёте спектра, Гц.
 SPECTRUM_RATE_HZ = 4.0
 
-#: Доля ударов, которую допустимо выбросить из окна (при `null` в `v0.yaml`).
-DEFAULT_REMOVED_SHARE = 0.1
-
-#: Склейка коротких разрывов маски, с (при отсутствии в `v0.yaml`).
-DEFAULT_MERGE_GAP_S = 10.0
-
 
 @dataclass(frozen=True)
 class WindowConfig:
-    """Настройки окон. По умолчанию — значения из `v0.yaml`."""
+    """Настройки окон. Значения берутся только из `v0.yaml`.
 
-    window_min: float = 5.0
-    max_removed_beats_share: float = 0.1
-    merge_gap_s: float = DEFAULT_MERGE_GAP_S
+    Дефолтов нет: правило проекта — все пороги в одном файле настроек.
+    """
+
+    window_min: float
+    max_removed_beats_share: float
+    merge_gap_s: float
 
     @classmethod
     def from_config(cls, cfg: dict | None = None) -> WindowConfig:
-        """Собирает настройки из раздела `windows` файла `v0.yaml`.
-
-        `max_removed_beats_share` пока `null`: тогда берётся 0.1. После проверки
-        чувствительности значение фиксируется в YAML.
-        """
-        cfg = cfg or {}
-        share = cfg.get("max_removed_beats_share")
+        """Собирает настройки из раздела `windows` файла `v0.yaml`."""
+        if not cfg:
+            raise KeyError("В v0.yaml нет раздела windows")
+        required = ("hrv_window_min", "max_removed_beats_share", "merge_gap_s")
+        missing = [key for key in required if cfg.get(key) is None]
+        if missing:
+            raise KeyError(f"В разделе windows нет полей: {missing}")
         return cls(
-            window_min=float(cfg.get("hrv_window_min", 5.0)),
-            max_removed_beats_share=(
-                DEFAULT_REMOVED_SHARE if share is None else float(share)
-            ),
-            merge_gap_s=float(cfg.get("merge_gap_s", DEFAULT_MERGE_GAP_S)),
+            window_min=float(cfg["hrv_window_min"]),
+            max_removed_beats_share=float(cfg["max_removed_beats_share"]),
+            merge_gap_s=float(cfg["merge_gap_s"]),
         )
 
 
@@ -66,7 +61,8 @@ def build_windows(
     Окна идут от начала интервала; хвост короче полного окна отбрасывается.
     Это гарантирует, что все окна одинаковой длины и целиком в маске.
     """
-    cfg = cfg or WindowConfig()
+    if cfg is None:
+        raise ValueError("Нужен WindowConfig из v0.yaml: дефолтов в коде нет")
     length_ns = round(cfg.window_min * 60 * NS)
     rows = []
     if mask_intervals is None or len(mask_intervals) == 0:
@@ -268,7 +264,8 @@ def compare_segments(
     cfg: WindowConfig | None = None,
 ) -> pd.DataFrame:
     """Метрики ЭКГ и ФПГ по окнам с учётом непрерывных участков."""
-    cfg = cfg or WindowConfig()
+    if cfg is None:
+        raise ValueError("Нужен WindowConfig из v0.yaml: дефолтов в коде нет")
     rows = []
     for i, segments in enumerate(window_segments):
         share = float(removed_share.iloc[i]) if removed_share is not None else 0.0

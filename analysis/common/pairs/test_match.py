@@ -4,7 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from analysis.common.pairs.match import PairConfig, match_beats, sliding_pat_ms
+from analysis.common.pairs.match import match_beats, sliding_pat_ms
+from analysis.conftest import pair_config
 
 NS_PER_MS = 1_000_000
 
@@ -28,7 +29,7 @@ def make_beats(
 
 def test_all_pairs_found_without_noise():
     r_ns, p_ns = make_beats()
-    table = match_beats(r_ns, p_ns)
+    table = match_beats(r_ns, p_ns, config=pair_config())
 
     assert (table["status"] == "pair").all()
     assert len(table) == len(r_ns)
@@ -41,7 +42,7 @@ def test_ecg_against_ecg_gives_zero_delay():
     rng = np.random.default_rng(1)
     second = r_ns + np.round(rng.uniform(-20, 20, len(r_ns)) * NS_PER_MS).astype(np.int64)
 
-    table = match_beats(r_ns, second, config=PairConfig(window_ms=50))
+    table = match_beats(r_ns, second, config=pair_config(window_ms=50))
 
     pairs = table[table["status"] == "pair"]
     assert len(pairs) == len(r_ns)
@@ -52,7 +53,7 @@ def test_missing_beats_are_misses():
     r_ns, p_ns = make_beats(count=50)
     dropped = np.delete(p_ns, [5, 17, 33])
 
-    table = match_beats(r_ns, dropped)
+    table = match_beats(r_ns, dropped, config=pair_config())
 
     assert (table["status"] == "miss").sum() == 3
     assert (table["status"] == "pair").sum() == 47
@@ -65,7 +66,7 @@ def test_extra_beats_are_flagged():
     extra = r_ns[10] + 500 * NS_PER_MS
     p_ns = np.sort(np.append(p_ns, extra))
 
-    table = match_beats(r_ns, p_ns)
+    table = match_beats(r_ns, p_ns, config=pair_config())
 
     extras = table[table["status"] == "extra"]
     assert len(extras) == 1
@@ -77,7 +78,7 @@ def test_one_ppg_beat_cannot_pair_twice():
     r_ns = np.array([0, 120, 400], dtype=np.int64) * NS_PER_MS
     p_ns = np.array([250], dtype=np.int64) * NS_PER_MS
 
-    table = match_beats(r_ns, p_ns, config=PairConfig(window_ms=200))
+    table = match_beats(r_ns, p_ns, config=pair_config(window_ms=200))
 
     assert (table["status"] == "pair").sum() == 1
     assert (table["status"] == "miss").sum() == 2
@@ -87,7 +88,7 @@ def test_order_is_preserved():
     """Пары не перекрещиваются: порядок ударов ФПГ совпадает с порядком ЭКГ."""
     r_ns, p_ns = make_beats(count=30, jitter_ms=10, seed=7)
 
-    table = match_beats(r_ns, p_ns)
+    table = match_beats(r_ns, p_ns, config=pair_config())
     pairs = table[table["status"] == "pair"]
 
     assert np.all(np.diff(pairs["ppg_peak_ns"].to_numpy()) > 0)
@@ -99,7 +100,7 @@ def test_pat_drift_is_followed():
     drift = 250.0 + 100.0 * np.linspace(0, 1, len(r_ns))
     p_ns = r_ns + np.round(drift * NS_PER_MS).astype(np.int64)
 
-    table = match_beats(r_ns, p_ns, config=PairConfig(pat_median_window_s=120))
+    table = match_beats(r_ns, p_ns, config=pair_config(pat_median_window_s=120))
 
     assert (table["status"] == "pair").sum() >= int(0.95 * len(r_ns))
 
@@ -109,17 +110,25 @@ def test_sliding_pat_ignores_outliers():
     noisy = p_ns.copy()
     noisy[100] += 400 * NS_PER_MS
 
-    pat = sliding_pat_ms(r_ns, noisy, window_s=120)
+    _pc = pair_config(pat_median_window_s=120)
+    pat = sliding_pat_ms(
+        r_ns, noisy,
+        window_s=120,
+        initial_window_ms=_pc.initial_window_ms,
+        min_pat_ms=_pc.min_pat_ms,
+        max_pat_ms=_pc.max_pat_ms,
+        min_pat_samples=_pc.min_pat_samples,
+    )
 
     assert np.nanmedian(pat) == pytest.approx(250, abs=1)
 
 
 def test_empty_input_is_not_zero():
-    table = match_beats(np.array([], dtype=np.int64), np.array([], dtype=np.int64))
+    table = match_beats(np.array([], dtype=np.int64), np.array([], dtype=np.int64), config=pair_config())
     assert table.empty
 
 
 def test_no_ppg_means_all_misses():
     r_ns, _ = make_beats(count=10)
-    table = match_beats(r_ns, np.array([], dtype=np.int64))
+    table = match_beats(r_ns, np.array([], dtype=np.int64), config=pair_config())
     assert (table["status"] == "miss").all()
