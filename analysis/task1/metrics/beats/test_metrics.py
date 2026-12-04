@@ -130,6 +130,35 @@ def test_mask_filters_to_inside_only():
     assert kept["r_peak_ns"].max() < r[10]
 
 
+def test_interval_errors_skip_recording_gaps():
+    """Интервал через разрыв записи не должен попадать в MAE.
+
+    Баг: без фильтра пара ударов через 10 часов давала ошибку в секунды,
+    и MAE завышалась на 0.3-1.1 % в зависимости от ночи.
+    """
+    r = regular(10)
+    offsets = np.full(10, 250.0)
+    # Разрываем запись: последние три удара уезжают на 10 часов вперёд.
+    r = r.copy()
+    r[7:] += 10 * 3600 * NS
+    table = pairs_table(r, offsets_ms=offsets)
+
+    errors = interval_errors_ms(table)
+    # Получаем 6 нормальных интервалов вместо 9: три меж ударами 0..6,
+    # один между 6 и 7 (нормальный), разрыв между 7 и 8 отброшен,
+    # и два нормальных после него.
+    assert np.all(np.abs(errors) < 1.0)
+    assert errors.size < 9
+
+
+def test_interval_errors_keep_normal_rhythm():
+    """Фильтр не должен выбрасывать обычные интервалы."""
+    r = regular(20)
+    table = pairs_table(r)
+    errors = interval_errors_ms(table)
+    assert errors.size == 19
+
+
 def test_empty_mask_keeps_nothing():
     r = regular(10)
     kept = beats_in_mask(

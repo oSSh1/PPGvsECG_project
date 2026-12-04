@@ -66,12 +66,26 @@ def _inside_any(pairs: pd.DataFrame, intervals: pd.DataFrame) -> np.ndarray:
     return keep
 
 
-def interval_errors_ms(pairs: pd.DataFrame) -> np.ndarray:
+#: Наибольший правдоподобный RR, мс. Всё, что длиннее, — разрыв записи,
+#: а не интервал между соседними ударами. 3 с соответствует пульсу 20 уд/мин.
+MAX_PLAUSIBLE_RR_MS = 3000.0
+
+
+def interval_errors_ms(
+    pairs: pd.DataFrame,
+    *,
+    max_rr_ms: float = MAX_PLAUSIBLE_RR_MS,
+) -> np.ndarray:
     """Ошибки межударных интервалов `IBI - RR` для соседних найденных пар.
 
-    Берутся только подряд идущие пары: если между ними был пропуск или лишний
-    удар, интервал по ФПГ относится к другому промежутку, и ошибка была бы
-    фиктивной.
+    Отбрасываются два вида фиктивных интервалов:
+
+    1. **через пропуск или лишний удар** — тогда интервал по ФПГ относится
+       к другому промежутку;
+    2. **через разрыв записи** — если RR длиннее `max_rr_ms`, соседние пары
+       на самом деле не соседние. Такие интервалы давали ошибки до 40 мс
+       и завышали MAE на 0,3–1,1 % (зависит от ночи): на `p2_n06` отбрасывается
+       104 интервала из 13 тысяч.
     """
     if pairs is None or pairs.empty:
         return np.empty(0)
@@ -88,7 +102,9 @@ def interval_errors_ms(pairs: pd.DataFrame) -> np.ndarray:
         return np.empty(0)
     rr = np.diff(r) / NS_PER_MS
     ibi = np.diff(p) / NS_PER_MS
-    return (ibi - rr)[consecutive]
+    # Интервал правдоподобен, только если оба RR разумной длины.
+    plausible = consecutive & (rr <= max_rr_ms) & (ibi <= max_rr_ms)
+    return (ibi - rr)[plausible]
 
 
 def beat_metrics(pairs: pd.DataFrame, *, ecg_beats: int | None = None) -> dict:
