@@ -169,3 +169,66 @@ def test_variants_table_has_all_rows():
 def test_count_matches_pytest():
     """Число в отчёте должно совпадать с реальным числом тестов."""
     assert count_tests() >= 90
+
+
+# ---------------------------------------------------------------------------
+# Разброс между участниками
+# ---------------------------------------------------------------------------
+
+
+def synthetic_participants() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "table": ["by_participant"] * 2 + ["spread"] + ["holdout"] * 2,
+            "person": ["p1", "p2", None, "p1", "p2"],
+            "nights": [2.0, 3.0, None, 2.0, 3.0],
+            "MAE_median": [2.5, 3.5, None, None, None],
+            "MAE_iqr": [0.2, 0.4, None, None, None],
+            "sigma_median": [2.0, 3.0, None, None, None],
+            "miss_median": [0.1, 1.0, None, None, None],
+            "mask_median": [0.4, 0.6, None, None, None],
+            "windows": [10.0, 20.0, None, None, None],
+            "metric": [None, None, "mae_ms", None, None],
+            "between_people_range": [None, None, 1.0, None, None],
+            "within_person_iqr_median": [None, None, 0.3, None, None],
+            "ratio": [None, None, 3.3, None, None],
+            "n_people": [None, None, 2.0, None, None],
+            "variant_MAE": [None, None, None, 2.5, 3.5],
+            "base_MAE": [None, None, None, 4.0, 4.0],
+            "gain_ms": [None, None, None, 1.5, 0.5],
+            "gain_pct": [None, None, None, 37.5, 12.5],
+            "wins": [None, None, None, 2.0, 3.0],
+        }
+    )
+
+
+def test_participants_tables_use_data():
+    data = synthetic_data()
+    data["participants"] = synthetic_participants()
+    text = sections.participants_table(data)
+    assert "p1" in text and "p2" in text
+    assert "2,50" in text
+
+
+def test_spread_table_shows_ratio():
+    data = synthetic_data()
+    data["participants"] = synthetic_participants()
+    text = sections.spread_table(data)
+    assert "3,3" in text
+
+
+def test_holdout_table_shows_positive_gain():
+    """Баг: выигрыш печатался со знаком минус, хотя он положительный."""
+    data = synthetic_data()
+    data["participants"] = synthetic_participants()
+    text = sections.holdout_table(data)
+    assert "-1,50" not in text
+    assert "1,50" in text
+
+
+def test_participants_tables_without_file():
+    """Без сводки — понятная подсказка, а не падение."""
+    data = synthetic_data()
+    data["participants"] = None
+    text = sections.participants_table(data)
+    assert "participants" in text

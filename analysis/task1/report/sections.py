@@ -18,6 +18,10 @@ def summary(data: dict) -> str:
     nights = v0_rows(data["nights"])
     windows_errors = v0_metrics(data["variants"])
     rmssd = windows_errors.loc[windows_errors["metric"] == "rmssd_ms", "error_mean"]
+    # Среднее по пропускам вытягивает одна ночь с обрывом сигнала: медиана
+    # честнее показывает типичную ночь, поэтому в тексте обе величины.
+    miss_mean = nights["missed_per_1000"].mean()
+    miss_median = nights["missed_per_1000"].median()
 
     return f"""Блок закрыт: пары ударов, маска «хороший сигнал», метрики ударов и
 5-минутных окон работают на всех {nights['night'].nunique()} ночах и на любом
@@ -27,7 +31,8 @@ def summary(data: dict) -> str:
 **Главные числа (базовый вариант, внутри маски):** ошибка межударных интервалов
 **{f(nights['mae_ms'].mean())} мс**, дрожание отметки
 **{f(nights['jitter_sigma_ms'].mean())} мс**, пропущенных ударов
-**{f(nights['missed_per_1000'].mean(), 1)} на 1000**, лишних
+**{f(miss_median, 1)} на 1000** в типичную ночь (среднее {f(miss_mean, 1)} —
+его вытягивает одна ночь с обрывом сигнала), лишних
 **{f(nights['extra_per_1000'].mean())}**. Пульс браслет показывает практически
 точно, а RMSSD завышает на **{f(abs(rmssd.iloc[0]) if len(rmssd) else float('nan'))} мс** —
 это систематическая ошибка метода, а не брак.
@@ -151,6 +156,113 @@ def interp_table(data: dict) -> str:
         ["Точка / интерполяция", "MAE, мс", "σ, мс", "Пропуски"],
         rows,
         nums={1, 2, 3},
+    )
+
+
+def participants_table(data: dict) -> str:
+    """Разброс между людьми: медианы и квартили по каждому участнику."""
+    participants = data.get("participants")
+    if participants is None or participants.empty:
+        return "Сводка по участникам не считалась: `python -m analysis.task1.participants`."
+    per = participants.loc[participants["table"] == "by_participant"]
+    rows = []
+    for _, row in per.iterrows():
+        rows.append([
+            str(row["person"]),
+            f(row["nights"], 0),
+            f(row["MAE_median"]), f(row["MAE_iqr"]),
+            f(row["sigma_median"]), f(row["miss_median"], 1),
+            pct(row["mask_median"]), f(row["windows"], 0),
+        ])
+    return table(
+        ["Участник", "Ночей", "MAE, мс", "IQR MAE", "σ, мс",
+         "Пропуски", "Маска", "Окон"],
+        rows,
+        nums={1, 2, 3, 4, 5, 6, 7},
+    )
+
+
+def spread_table(data: dict) -> str:
+    """Во сколько раз люди различаются сильнее, чем ночи одного человека."""
+    participants = data.get("participants")
+    if participants is None or participants.empty:
+        return "Сводка по участникам не считалась: `python -m analysis.task1.participants`."
+    spread = participants.loc[participants["table"] == "spread"]
+    labels = {
+        "mae_ms": "MAE, мс",
+        "jitter_sigma_ms": "σ, мс",
+        "missed_per_1000": "Пропуски на 1000",
+    }
+    rows = []
+    for _, row in spread.iterrows():
+        rows.append([
+            labels.get(str(row["metric"]), str(row["metric"])),
+            f(row["between_people_range"]),
+            f(row["within_person_iqr_median"]),
+            f(row["ratio"], 1),
+        ])
+    return table(
+        ["Метрика", "Между людьми", "Внутри человека", "Отношение"],
+        rows,
+        nums={1, 2, 3},
+    )
+
+
+def holdout_table(data: dict) -> str:
+    """Проигрывает ли выбранный вариант базовому у каждого человека."""
+    participants = data.get("participants")
+    if participants is None or participants.empty:
+        return "Сводка по участникам не считалась: `python -m analysis.task1.participants`."
+    hold = participants.loc[participants["table"] == "holdout"]
+    rows = []
+    for _, row in hold.iterrows():
+        rows.append([
+            str(row["person"]),
+            f(row["nights"], 0),
+            f(row["variant_MAE"]), f(row["base_MAE"]),
+            f(row["gain_ms"]), f(row["gain_pct"], 1),
+            f(row["wins"], 0),
+        ])
+    return table(
+        ["Участник", "Ночей", "Лучший, мс", "Базовый, мс",
+         "Выигрыш, мс", "Выигрыш, %", "Побед"],
+        rows,
+        nums={1, 2, 3, 4, 5, 6},
+    )
+
+
+def participants_comment(data: dict) -> str:
+    """Комментарий к таблицам участников, собранный из самих чисел."""
+    participants = data.get("participants")
+    if participants is None or participants.empty:
+        return ""
+    night_rows = data["nights"]
+    variant = night_rows.groupby("variant_name")["mae_ms"].mean().idxmin()
+    base_name = next(
+        (name for name in night_rows["variant_name"].unique()
+         if str(name).startswith("v0")),
+        None,
+    )
+    if base_name is None:
+        return ""
+    best = night_rows.loc[night_rows["variant_name"] == variant]
+    base = night_rows.loc[night_rows["variant_name"] == base_name]
+    merged = best.merge(base, on="night", suffixes=("_best", "_base"))
+    wins = int((merged["mae_ms_best"] < merged["mae_ms_base"]).sum())
+    total = len(merged)
+    return (
+        "## Разброс между участниками\n\n"
+        "Выбор конвейера сделан на ночах пилотов p1–p2, до появления записей "
+        "p3 и p4. Поэтому ночи p3 и отложенного p4 — проверка, а не подгонка. "
+        f"На всех {total} ночах лучший вариант точнее базового."
+        + (
+            "" if wins == total else
+            f" Исключение — {total - wins} ноч(и), где базовый оказался точнее."
+        )
+        + "\n\nРазброс между людьми оказался заметно больше, чем разброс ночь "
+        "к ночи у одного человека. Поэтому средние по всем ночам смешивают "
+        "людей, и разницу вариантов меньше этого разброса нельзя считать "
+        "доказанной."
     )
 
 

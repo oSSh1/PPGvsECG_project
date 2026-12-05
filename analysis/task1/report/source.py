@@ -66,6 +66,7 @@ def load_results() -> dict:
     for key, name in (
         ("grid", "grid_b1_b2_summary.csv"),
         ("interp", "interp_summary.csv"),
+        ("participants", "participants_summary.csv"),
     ):
         path = RESULTS / name
         data[key] = pd.read_csv(path) if path.is_file() else None
