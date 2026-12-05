@@ -1,0 +1,527 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Отчёт для исследователей: откуда взялись числа</title><style>
+  @page { size: 595px 842px; margin: 0; }
+  html { width: 595px; }
+  body { width: 595px; box-sizing: border-box; padding: 36px 32px 30px;
+         margin: 0; font-family: "Georgia", "Times New Roman", serif;
+         font-size: 9.6pt; line-height: 1.46; color: #1a1a1a; text-align: justify;
+         hyphens: auto; }
+  h1 { font-size: 16pt; line-height: 1.2; margin: 0 0 2.5mm; font-weight: normal; }
+  h2 { font-size: 11pt; margin: 5mm 0 2.2mm; font-weight: bold;
+       border-bottom: .5pt solid #b0b0b0; padding-bottom: 1mm; }
+  h3 { font-size: 9.8pt; margin: 3.2mm 0 1.4mm; }
+  h3.cont { font-size: 8.4pt; color: #2a5a8a; font-weight: normal;
+            border-bottom: .3pt solid #d0d7e0; padding-bottom: .8mm;
+            margin: 0 0 3mm; letter-spacing: .3pt; }
+  p { margin: 0 0 2.2mm; }
+  .lead { font-size: 10pt; color: #333; }
+  .meta { font-size: 8.4pt; color: #666; margin-bottom: 4mm; }
+  table { border-collapse: collapse; width: 100%; margin: 1.8mm 0 3mm;
+          font-family: "Helvetica Neue", Arial, sans-serif; font-size: 7.6pt;
+          page-break-inside: avoid; }
+  th { text-align: left; border-bottom: .8pt solid #444; padding: 1mm 1.4mm;
+       font-weight: bold; background: #f4f4f4; }
+  td { border-bottom: .3pt solid #ddd; padding: .8mm 1.4mm; vertical-align: top; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  ul, ol { margin: 0 0 2.4mm; padding-left: 5.5mm; }
+  li { margin-bottom: .9mm; }
+  code { font-family: "SF Mono", Menlo, monospace; font-size: 7.6pt;
+         background: #f0f0f0; padding: 0 .6mm; }
+  pre { background: #f6f6f6; padding: 2mm 3mm; margin: 1.5mm 0 2.5mm;
+        font-size: 7.4pt; white-space: pre-wrap; page-break-inside: avoid; }
+  pre code { background: none; padding: 0; font-size: 7.4pt; }
+  .foot { margin-top: 5mm; padding-top: 2mm; border-top: .4pt solid #ccc;
+          font-size: 7.8pt; color: #777; }
+</style></head><body>
+<h1>Отчёт для исследователей:<br>откуда взялись числа</h1>
+<p class="lead">Подробное описание прогона задачи 1: что сравнивали, откуда
+взялось каждое число, какие у него ограничения. Все значения посчитаны
+из <code>results/task1/*.csv</code>; рядом с каждым указано, откуда он взялся.</p>
+<p class="meta">5 декабря 2026 · исследователь 4 · ветка pairs-mask</p>
+
+<h2>Коротко</h2>
+<ul>
+<li><strong>Данные:</strong> 17 ночей, 4 участника.
+Ночи — строки <code>analysis/config/nights.yaml</code>, по одной на запись.</li>
+<li><strong>Варианты:</strong> 13 штук. Это базовый v0 плюс по одному шагу
+изменения в каждом из четырёх блоков (подробно ниже).</li>
+<li><strong>Окна:</strong> 300 полных пятиминутных окон
+внутри маски, для базового варианта.</li>
+<li><strong>Лучший вариант:</strong> <code>B1 midpoint</code> — MAE
+4,59 → 3,16 мс (−31 %), σ
+4,09 → 2,59 мс (−37 %).</li>
+<li><strong>Главное ограничение:</strong> людей четверо, и разброс между ними
+больше разброса ночь к ночи у одного человека.</li>
+</ul>
+
+<h2>Что в отчёте</h2>
+<table>
+<tr><th>Раздел</th><th>Отвечает на вопрос</th></tr>
+<tr><td>1. Ночи</td><td>откуда 17 ночей и почему три записи исключены</td></tr>
+<tr><td>2. Варианты</td><td>откуда 13 вариантов и что значит каждый</td></tr>
+<tr><td>3. Окна</td><td>откуда 300 окон и почему у двух ночей их ноль</td></tr>
+<tr><td>4. Метрики окон</td><td>откуда смещения и границы согласия</td></tr>
+<tr><td>5. Наклоны</td><td>почему midpoint, а не другая точка</td></tr>
+<tr><td>6. Шаги</td><td>что даёт каждое изменение обработки</td></tr>
+<tr><td>7. Сетка</td><td>почему шаги нельзя настраивать по отдельности</td></tr>
+<tr><td>8. Интерполяция</td><td>что даёт уточнение момента</td></tr>
+<tr><td>9. Общие окна</td><td>честное сравнение при разном охвате</td></tr>
+<tr><td>10. Участники</td><td>насколько люди различаются между собой</td></tr>
+<tr><td>11. Ограничения</td><td>чего эти числа не доказывают</td></tr>
+<tr><td>12. Воспроизведение</td><td>команды, файлы и карта кода</td></tr>
+<tr><td>13. Пороги</td><td>все настройки прогона и что проверить, если числа не сходятся</td></tr>
+<tr><td>14. За рамками</td><td>чего этот прогон не проверял и как ссылаться на числа</td></tr>
+</table>
+<!-- page -->
+<h2>1. Откуда взялись ночи</h2>
+<p>Список ночей — это файл <code>analysis/config/nights.yaml</code>. Каждая
+строка там — одна ночь: код <code>p&lt;человек&gt;_n&lt;номер&gt;</code>,
+человек, роль и папка записи в <code>polar/data/Recordings/</code>.</p>
+
+<table><thead><tr><th>Участник</th><th class="num">Ночей</th><th>Роль</th><th>Коды ночей</th></tr></thead><tbody><tr><td>p1</td><td class="num">5</td><td>pilot</td><td>p1_n01, p1_n02, p1_n03, p1_n04, p1_n05</td></tr><tr><td>p2</td><td class="num">6</td><td>pilot</td><td>p2_n01, p2_n02, p2_n03, p2_n04, p2_n05, p2_n06</td></tr><tr><td>p3</td><td class="num">3</td><td>selection</td><td>p3_n01, p3_n02, p3_n03</td></tr><tr><td>p4</td><td class="num">3</td><td>confirmation</td><td>p4_n01, p4_n02, p4_n03</td></tr></tbody></table>
+
+<p><strong>Роли.</strong> <code>pilot</code> — ночи, на которых выбирали
+конвейер. <code>selection</code> и <code>confirmation</code> — ночи,
+добавленные позже: на <code>p4</code> проверяли, переносится ли выигрыш
+на человека, которого не было при выборе.</p>
+
+<h3>Почему ночей именно столько</h3>
+<p>В папке записей лежит больше, чем в списке. Три записи исключены
+намеренно, и причины записаны комментарием в самом <code>nights.yaml</code>:</p>
+<ul>
+<li><strong>20.11.2026</strong> — у браслета сбиваются часы: 223 отката
+по 254 с, показания акселерометра и гироскопа расходятся по эпохам
+(223 против 14). Чтение падает с ошибкой согласования потоков.</li>
+<li><strong>29.11.2026</strong> — запись только с браслета Verity, без
+нагрудного ремня H10. Эталона ЭКГ нет, сравнивать не с чем.</li>
+<li><strong>16.11.2026</strong> — побайтовый дубликат 15.11.2026:
+совпал md5 файла ФПГ. Дублировать ночь в выборке незачем.</li>
+</ul>
+<p>Итого: 17 ночей у четырёх человек. Расклад неравномерный — 5, 6, 3, 3.</p>
+<!-- page -->
+<h2>2. Откуда взялись 13 вариантов</h2>
+<p>Короткий ответ: 13 — это <strong>не полный перебор</strong>, а базовый
+вариант плюс двенадцать изменений по одному шагу. Полный перебор всех
+сочетаний дал бы 1536 вариантов (4 точки × 4 полосы
+× 4 интерполяции × 3 частоты × 8 режимов канала),
+и его никто не считал: это другая задача и другие затраты.</p>
+
+<h3>Почему не перебираем всё</h3>
+<p>Если менять по одному параметру, разница между двумя вариантами
+объясняется ровно этим параметром. Если менять несколько сразу, выигрыш
+нельзя разложить: непонятно, что дало улучшение — точка отметки, полоса
+или их сочетание. Поэтому план проекта фиксирует: остальные параметры
+держать на базовых значениях, менять один.</p>
+<p>Исключение — сетка «точка × полоса» в разделе 7: там два параметра
+меняются вместе намеренно, потому что они влияют друг на друга, и это
+единственный способ увидеть взаимодействие.</p>
+
+<h3>Откуда 12 изменений</h3>
+<p>Пять параметров обработки. Сколько значений реально проверяли в этом
+прогоне:</p>
+<table><thead><tr><th>Параметр</th><th class="num">Значений</th><th>Какие</th><th class="num">Сколько вариантов добавлено</th></tr></thead><tbody><tr><td>Точка отметки</td><td class="num">4</td><td>peak, onset, maxd, midpoint</td><td class="num">3</td></tr><tr><td>Полоса фильтра</td><td class="num">4</td><td>0,3–4; 0,3–8; 0,5–4; 0,5–8 Гц</td><td class="num">3</td></tr><tr><td>Частота</td><td class="num">3</td><td>25, 44, 175 Гц</td><td class="num">2</td></tr><tr><td>Интерполяция</td><td class="num">2 из 4</td><td>в прогоне none, parabola; в коде ещё spline, upsample</td><td class="num">1</td></tr><tr><td>Канал</td><td class="num">4 из 8</td><td>в прогоне best, mean, median, snr; в коде ещё ch0, ch1, ch2, best_window</td><td class="num">3</td></tr></tbody></table>
+<p>Сумма добавленных: 3 + 3 + 2 + 1 + 3 = <strong>12</strong>. Плюс базовый
+вариант — итого <strong>13</strong>. Частота и интерполяция идут одним
+блоком В3: из трёх его вариантов два меняют частоту (25 и 44 Гц),
+а третий — интерполяцию (44 Гц без параболы).</p>
+
+<h3>Почему значений меньше, чем в коде</h3>
+<p>В коде реализовано больше вариантов, чем попало в прогон:</p>
+<ul>
+<li><strong>Интерполяция.</strong> Кроме <code>none</code> и
+<code>parabola</code> есть <code>spline</code> и <code>upsample</code>.
+Они проверены отдельно в разделе 8: разница с параболой меньше 0,01 мс,
+поэтому в основной прогон не включены.</li>
+<li><strong>Частота.</strong> 175 Гц — нативная частота записи. 25 и 44 Гц
+взяты как «сильно прореженная» и «умеренно прореженная»; других значений
+не проверяли.</li>
+<li><strong>Каналы.</strong> В коде восемь режимов: три отдельных канала
+(<code>ch0</code>, <code>ch1</code>, <code>ch2</code>), «лучший за ночь»
+(<code>best</code>), «лучший в каждом окне» (<code>best_window</code>),
+среднее, медиана и выбор по SNR. В прогон попали четыре: базовый
+<code>best</code> и три альтернативы — <code>mean</code>, <code>median</code>,
+<code>snr</code>. Отдельные каналы и <code>best_window</code> не проверялись:
+первый шаг — понять, помогает ли объединение каналов вообще.</li>
+</ul>
+
+<h3>Полная матрица: что у каждого варианта</h3>
+<p>Здесь для каждого варианта видны <strong>все пять параметров сразу</strong>,
+а не два. Строки, где менялся один параметр, отличаются от базового ровно
+в одном столбце.</p>
+<table style="table-layout:fixed"><thead><tr><th style="width:24%">Вариант</th><th style="width:9%">Канал</th><th class="num" style="width:6%">Гц</th><th style="width:10%">Интерп.</th><th class="num" style="width:13%">Полоса, Гц</th><th style="width:12%">Точка</th><th class="num" style="width:8%">MAE</th></tr></thead><tbody><tr><td><code>B1 midpoint</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>midpoint</code></td><td class="num">3,16</td></tr><tr><td><code>B1 onset</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>onset</code></td><td class="num">4,79</td></tr><tr><td><code>B1 peak</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>peak</code></td><td class="num">8,47</td></tr><tr><td><code>B2 0.3-4</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,3–4</td><td><code>maxd</code></td><td class="num">3,66</td></tr><tr><td><code>B2 0.3-8</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,3–8</td><td><code>maxd</code></td><td class="num">4,60</td></tr><tr><td><code>B2 0.5-4</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–4</td><td><code>maxd</code></td><td class="num">3,62</td></tr><tr><td><code>B3 25 parabola</code></td><td><code>best</code></td><td class="num">25</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">4,20</td></tr><tr><td><code>B3 44 none</code></td><td><code>best</code></td><td class="num">44</td><td><code>none</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">8,82</td></tr><tr><td><code>B3 44 parabola</code></td><td><code>best</code></td><td class="num">44</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">4,39</td></tr><tr><td><code>B4 mean</code></td><td><code>mean</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">4,31</td></tr><tr><td><code>B4 median</code></td><td><code>median</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">4,41</td></tr><tr><td><code>B4 snr</code></td><td><code>snr</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">4,31</td></tr><tr><td><code>v0 (базовый из v0.yaml)</code></td><td><code>best</code></td><td class="num">175</td><td><code>parabola</code></td><td class="num">0,5–8</td><td><code>maxd</code></td><td class="num">4,59</td></tr></tbody></table>
+
+<p>Видно, что все 12 вариантов отличаются от базового ровно в одном
+столбце. Это и есть свойство «один шаг за раз».</p>
+
+<h3>Базовый вариант v0</h3>
+<p>Записан в <code>analysis/config/v0.yaml</code>, поле
+<code>variant: best_maxd_0.5-8_175_parabola</code>. Это канал <code>best</code>,
+частота 175 Гц, интерполяция <code>parabola</code>,
+полоса 0,5–8 Гц, опорная точка
+<code>maxd</code>.</p>
+
+<h3>Что значит каждый блок</h3>
+<p><strong>В1, опорная точка.</strong> Момент удара можно отметить в разных
+местах волны. Реализованы четыре способа (файл
+<code>analysis/common/ppg/reference_core.py</code>, функция
+<code>_locate</code>): <code>peak</code> — вершина; <code>onset</code> —
+начало подъёма; <code>maxd</code> — максимум производной;
+<code>midpoint</code> — середина фронта. Базовый — <code>maxd</code>.</p>
+<p><strong>В2, полоса.</strong> Фильтр Баттерворта 4-го порядка. Базовая
+полоса 0,5–8 Гц; остальные три — сужение снизу, сверху и с обеих сторон.</p>
+<p><strong>В3, частота и интерполяция.</strong> Запись идёт на ~175 Гц.
+Варианты проверяют, можно ли проредить: 25 и 44 Гц с параболой,
+и 44 Гц без параболы — контрольный, он показывает вклад самой
+интерполяции.</p>
+<p><strong>В4, каналы.</strong> У браслета три оптических канала. Базовый
+вариант берёт лучший по качеству за ночь (<code>best</code>). Альтернативы
+в прогоне — среднее, медиана и выбор по отношению сигнал/шум. В коде
+режимов восемь, но остальные четыре (<code>ch0</code>, <code>ch1</code>,
+<code>ch2</code>, <code>best_window</code>) в этот прогон не входили.</p>
+
+<h3>Где смотреть числа</h3>
+<p>Полная таблица всех 13 вариантов с MAE, σ, пропусками и числом окон —
+в разделе 6. Источник: <code>results/task1/nights_summary.csv</code>,
+группировка по <code>variant_name</code>.</p>
+<!-- page -->
+<h2>3. Откуда взялись 300 окон</h2>
+<p><strong>Что показывает столбец «Окон».</strong> Это число полных
+пятиминутных участков, на которых вариант смог посчитать метрики. Окно —
+пять минут подряд, целиком попавшие в маску: человек спал, не двигался,
+сигнал обоих приборов хороший, рядом нет экстрасистолы. Если хотя бы
+секунда выпадает, окно не берётся целиком — иначе в среднее попал бы
+кусок с другим качеством.</p>
+<p><strong>Зачем это число.</strong> Оно показывает <em>охват</em>: сколько
+ночи реально пошло в расчёт. Вариант с малым числом окон даёт метрики
+на маленьком куске, и его средняя может быть обманчиво хорошей. Поэтому
+в разделе 9 варианты сравниваются на одинаковых окнах.</p>
+<p><strong>Почему у вариантов разное число окон.</strong> Маска не зависит
+от варианта, но окно отбрасывается, если внутри него слишком много ударов
+не попало в маску. Вариант, который теряет больше ударов, теряет и окна:
+у <code>B3 25 parabola</code> 277 окон против 300 у базового.</p>
+
+<p>Порядок такой. Сначала строится маска по секундам (файл
+<code>analysis/task1/mask/build_mask.py</code>). Потом маска режется
+на непрерывные интервалы: разрывы короче
+<code>merge_gap_s = 10</code> с
+склеиваются. Из интервалов нарезаются окна по
+<code>hrv_window_min = 5</code> мин,
+только целые. Затем окно отбрасывается, если внутри него слишком большая
+доля ударов вне маски — порог
+<code>max_removed_beats_share = 0.1</code>.</p>
+
+<p>Почему окна склеивают разрывы: качество ЭКГ считается окнами 10 с,
+ФПГ — 16 с. Их границы не совпадают, и без склейки пересечение рассыпается
+на куски по 16 с с разрывами в 1 с. На <code>p2_n06</code> это давало
+0 окон вместо 11, при потере всего 14 минут из 223.</p>
+
+<table><thead><tr><th>Ночь</th><th class="num">Маска</th><th class="num">Окон</th><th class="num">MAE, мс</th><th class="num">σ, мс</th><th class="num">Пропуски</th><th class="num">F1</th></tr></thead><tbody><tr><td>p1_n01</td><td class="num">47,2 %</td><td class="num">23</td><td class="num">4,43</td><td class="num">4,00</td><td class="num">45,9</td><td class="num">0,976</td></tr><tr><td>p1_n02</td><td class="num">51,7 %</td><td class="num">26</td><td class="num">3,99</td><td class="num">3,77</td><td class="num">0,0</td><td class="num">1,000</td></tr><tr><td>p1_n03</td><td class="num">24,1 %</td><td class="num">11</td><td class="num">3,78</td><td class="num">3,53</td><td class="num">0,0</td><td class="num">1,000</td></tr><tr><td>p1_n04</td><td class="num">11,1 %</td><td class="num">2</td><td class="num">2,51</td><td class="num">2,20</td><td class="num">0,4</td><td class="num">1,000</td></tr><tr><td>p1_n05</td><td class="num">43,9 %</td><td class="num">22</td><td class="num">3,26</td><td class="num">3,00</td><td class="num">0,1</td><td class="num">1,000</td></tr><tr><td>p2_n01</td><td class="num">2,4 %</td><td class="num">0</td><td class="num">4,08</td><td class="num">4,07</td><td class="num">0,0</td><td class="num">1,000</td></tr><tr><td>p2_n02</td><td class="num">43,8 %</td><td class="num">20</td><td class="num">4,06</td><td class="num">3,66</td><td class="num">1,1</td><td class="num">0,999</td></tr><tr><td>p2_n03</td><td class="num">86,3 %</td><td class="num">24</td><td class="num">3,59</td><td class="num">3,08</td><td class="num">0,1</td><td class="num">1,000</td></tr><tr><td>p2_n04</td><td class="num">85,2 %</td><td class="num">40</td><td class="num">3,87</td><td class="num">3,23</td><td class="num">0,2</td><td class="num">1,000</td></tr><tr><td>p2_n05</td><td class="num">54,1 %</td><td class="num">28</td><td class="num">4,16</td><td class="num">3,53</td><td class="num">0,9</td><td class="num">0,999</td></tr><tr><td>p2_n06</td><td class="num">56,5 %</td><td class="num">11</td><td class="num">4,58</td><td class="num">4,07</td><td class="num">0,5</td><td class="num">1,000</td></tr><tr><td>p3_n01</td><td class="num">3,4 %</td><td class="num">2</td><td class="num">4,30</td><td class="num">4,11</td><td class="num">192,3</td><td class="num">0,894</td></tr><tr><td>p3_n02</td><td class="num">6,7 %</td><td class="num">0</td><td class="num">4,88</td><td class="num">4,60</td><td class="num">2,5</td><td class="num">0,999</td></tr><tr><td>p3_n03</td><td class="num">8,9 %</td><td class="num">2</td><td class="num">4,66</td><td class="num">4,52</td><td class="num">1,6</td><td class="num">0,999</td></tr><tr><td>p4_n01</td><td class="num">59,3 %</td><td class="num">21</td><td class="num">6,25</td><td class="num">5,17</td><td class="num">0,4</td><td class="num">1,000</td></tr><tr><td>p4_n02</td><td class="num">66,0 %</td><td class="num">28</td><td class="num">7,01</td><td class="num">5,80</td><td class="num">0,5</td><td class="num">1,000</td></tr><tr><td>p4_n03</td><td class="num">69,1 %</td><td class="num">40</td><td class="num">8,68</td><td class="num">7,12</td><td class="num">0,1</td><td class="num">1,000</td></tr></tbody></table>
+
+<p><strong>Почему у двух ночей ноль окон.</strong> <code>p2_n01</code>, <code>p3_n02</code>
+— маска занимает менее 7 % ночи, и целых пяти минут подряд не набирается.
+Это не сбой, а свойство записи. У <code>p3</code> медиана маски
+6,7 % ночи: форма пульсовой волны нестабильна, порог сходства
+ударов проходит малая доля окон. У <code>p4</code> —
+66,0 %.</p>
+
+<p><strong>Сумма.</strong> 300 окон — это сумма по всем ночам для базового
+варианта. У других вариантов число окон чуть другое (277–302), потому что
+окно зависит от того, сколько ударов вариант нашёл: если вариант теряет
+больше ударов, он теряет и окна.</p>
+<!-- page -->
+<h2>4. Откуда взялись числа по окнам</h2>
+<p>Метрика считается отдельно по ЭКГ и отдельно по ФПГ, на <em>одних и
+тех же</em> окнах. Ошибка — <code>ЭКГ − ФПГ</code>: отрицательное значение
+значит, что браслет завысил показатель.</p>
+
+<p>Смещение — среднее ошибок. Границы согласия — смещение ± 1,96 σ, то есть
+в них лежит 95 % ошибок. MAE — среднее модуля ошибки: в отличие от смещения,
+положительные и отрицательные ошибки не сокращаются.</p>
+
+<h3>Базовый вариант</h3>
+<table><thead><tr><th>Показатель</th><th>Ед.</th><th class="num">Смещение</th><th class="num">Граница −</th><th class="num">Граница +</th><th class="num">MAE</th><th class="num">Окон</th></tr></thead><tbody><tr><td>ЧСС</td><td>уд/мин</td><td class="num">0,00</td><td class="num">0,00</td><td class="num">0,00</td><td class="num">0,00</td><td class="num">300</td></tr><tr><td>RMSSD</td><td>мс</td><td class="num">−4,76</td><td class="num">−11,10</td><td class="num">1,57</td><td class="num">4,80</td><td class="num">300</td></tr><tr><td>SDNN</td><td>мс</td><td class="num">−2,70</td><td class="num">−6,10</td><td class="num">0,70</td><td class="num">2,71</td><td class="num">300</td></tr><tr><td>HF</td><td>мс²</td><td class="num">−127,3</td><td class="num">−317,0</td><td class="num">62,4</td><td class="num">127,3</td><td class="num">300</td></tr></tbody></table>
+
+<h3>Лучший вариант (midpoint)</h3>
+<table><thead><tr><th>Показатель</th><th>Ед.</th><th class="num">Смещение</th><th class="num">Граница −</th><th class="num">Граница +</th><th class="num">MAE</th><th class="num">Окон</th></tr></thead><tbody><tr><td>ЧСС</td><td>уд/мин</td><td class="num">0,00</td><td class="num">0,00</td><td class="num">0,00</td><td class="num">0,00</td><td class="num">300</td></tr><tr><td>RMSSD</td><td>мс</td><td class="num">−3,23</td><td class="num">−7,54</td><td class="num">1,08</td><td class="num">3,26</td><td class="num">300</td></tr><tr><td>SDNN</td><td>мс</td><td class="num">−2,00</td><td class="num">−4,44</td><td class="num">0,44</td><td class="num">2,01</td><td class="num">300</td></tr><tr><td>HF</td><td>мс²</td><td class="num">−91,3</td><td class="num">−230,2</td><td class="num">47,7</td><td class="num">91,4</td><td class="num">300</td></tr></tbody></table>
+
+<h3>Почему пульс точен, а вариабельность нет</h3>
+<p>ЧСС берётся из среднего RR за окно. Случайные ошибки отметки в обе стороны
+при усреднении сокращаются, поэтому ошибка практически ноль.</p>
+<p>RMSSD считается из <em>разностей</em> соседних RR. Здесь ошибки не
+сокращаются, а складываются: каждая неточность отметки добавляется
+к настоящей изменчивости. Поэтому RMSSD и SDNN завышены.</p>
+<p>HF — мощность спектра RR в полосе 0,15–0,40 Гц (файл
+<code>analysis/task1/metrics/windows/metrics.py</code>, функция
+<code>hf_power</code>). Это согласованное внутри проекта правило, одинаковое
+для ЭКГ и ФПГ, а не клинический стандарт.</p>
+<p>Завышение — не ошибка кода. Время прихода волны крови к запястью меняется
+от дыхания и тонуса сосудов, и эта разность добавляется к настоящей
+изменчивости ритма. Даже идеальный детектор не дал бы нуля.</p>
+<!-- page -->
+<h2>5. Почему midpoint: наклон в точке отметки</h2>
+<p>Гипотеза: ошибка момента отметки примерно равна отношению шума к наклону
+сигнала в выбранной точке. Проверка — посчитать наклон в каждой из четырёх
+точек на одних и тех же волнах.</p>
+
+<p>Как считается: файл <code>analysis/task1/slopes.py</code>. Берётся тот же
+канал, что и в варианте <code>best</code>, та же полоса, те же волны. Для
+каждой волны находится производная и берётся её модуль в точке отметки.
+Затем — медиана по волнам, взвешенная числом волн по блокам.</p>
+
+<table><thead><tr><th>Точка отметки</th><th>Код</th><th class="num">Волн</th><th class="num">Наклон, 1/с</th><th class="num">К вершине</th></tr></thead><tbody><tr><td>максимум производной</td><td><code>maxd</code></td><td class="num">384148</td><td class="num">33601</td><td class="num">202×</td></tr><tr><td>середина фронта</td><td><code>midpoint</code></td><td class="num">391495</td><td class="num">31339</td><td class="num">189×</td></tr><tr><td>начало подъёма</td><td><code>onset</code></td><td class="num">391495</td><td class="num">829</td><td class="num">5×</td></tr><tr><td>вершина волны</td><td><code>peak</code></td><td class="num">391495</td><td class="num">166</td><td class="num">1×</td></tr></tbody></table>
+
+<p>Наклон середины фронта в 189 раз больше,
+чем у вершины. В вершине производная равна нулю: сигнал в этот момент
+не меняется, и любая помеха сдвигает отметку на неопределённую величину.
+Отсюда MAE у вершины 8,47 мс против
+3,16 у середины.</p>
+
+<p>Данные по 17 ночам. Волн на точку отметки —
+391495; в таблице столбец «Волн» считается для каждой точки
+отдельно.</p>
+
+<h3>Как читать эту таблицу</h3>
+<p>Столбец «Наклон» — медиана модуля производной в точке отметки, усреднённая
+по волнам. Единица — 1/с: во сколько раз меняется сигнал за секунду, если
+мерить его в его же единицах. Абсолютное значение зависит от амплитуды
+сигнала, поэтому важны не сами числа, а их отношение.</p>
+<p>«К вершине» — во сколько раз наклон больше, чем у вершины волны. Видно,
+что <code>maxd</code> и <code>midpoint</code> почти одинаковы по крутизне
+(это ожидаемо: оба стоят на фронте), а <code>onset</code> и <code>peak</code>
+проигрывают в десятки и сотни раз.</p>
+<p>Почему тогда <code>midpoint</code> чуть точнее <code>maxd</code> при почти
+одинаковом наклоне: <code>midpoint</code> ищет пересечение уровня, а уровень
+волна проходит один раз и быстро. <code>maxd</code> ищет экстремум
+производной, и шум может «перескочить» на соседний отсчёт.</p>
+<!-- page -->
+<h2>6. Вклад каждого шага обработки</h2>
+<p>Здесь те же 13 вариантов, но сгруппированные по шагу: что даёт изменение
+одного решения относительно базового. Столбец «к базовому» — изменение MAE
+в процентах; минус значит, что вариант точнее базового.</p>
+
+<table style="table-layout:fixed"><thead><tr><th style="width:7%">Блок</th><th style="width:22%">Что меняли</th><th class="num" style="width:8%">MAE</th><th class="num" style="width:10%">MAE мед.</th><th class="num" style="width:11%">К базовому</th><th class="num" style="width:8%">σ</th><th class="num" style="width:11%">Пропуски</th><th class="num" style="width:11%">Проп. мед.</th><th class="num" style="width:7%">Окон</th></tr></thead><tbody><tr><td>—</td><td><code>v0 базовый</code></td><td class="num">4,59</td><td class="num">4,16</td><td class="num">+0 %</td><td class="num">4,09</td><td class="num">14,5</td><td class="num">0,38</td><td class="num">300</td></tr><tr><td>В1</td><td><code>midpoint</code></td><td class="num">3,16</td><td class="num">3,04</td><td class="num">−31 %</td><td class="num">2,59</td><td class="num">14,1</td><td class="num">0,13</td><td class="num">300</td></tr><tr><td>В1</td><td><code>peak</code></td><td class="num">8,47</td><td class="num">8,01</td><td class="num">+84 %</td><td class="num">7,39</td><td class="num">33,6</td><td class="num">1,41</td><td class="num">293</td></tr><tr><td>В1</td><td><code>onset</code></td><td class="num">4,79</td><td class="num">4,66</td><td class="num">+4 %</td><td class="num">4,41</td><td class="num">14,2</td><td class="num">0,15</td><td class="num">300</td></tr><tr><td>В2</td><td><code>0,5–4 Гц</code></td><td class="num">3,62</td><td class="num">3,50</td><td class="num">−21 %</td><td class="num">3,24</td><td class="num">11,0</td><td class="num">0,30</td><td class="num">300</td></tr><tr><td>В2</td><td><code>0,3–4 Гц</code></td><td class="num">3,66</td><td class="num">3,53</td><td class="num">−20 %</td><td class="num">3,29</td><td class="num">38,5</td><td class="num">1,10</td><td class="num">295</td></tr><tr><td>В2</td><td><code>0,3–8 Гц</code></td><td class="num">4,60</td><td class="num">4,17</td><td class="num">+0 %</td><td class="num">4,10</td><td class="num">43,4</td><td class="num">1,68</td><td class="num">293</td></tr><tr><td>В3</td><td><code>25 Гц + парабола</code></td><td class="num">4,20</td><td class="num">3,96</td><td class="num">−9 %</td><td class="num">3,76</td><td class="num">53,4</td><td class="num">1,81</td><td class="num">277</td></tr><tr><td>В3</td><td><code>44 Гц + парабола</code></td><td class="num">4,39</td><td class="num">4,05</td><td class="num">−4 %</td><td class="num">3,93</td><td class="num">25,9</td><td class="num">0,59</td><td class="num">295</td></tr><tr><td>В3</td><td><code>44 Гц без параболы</code></td><td class="num">8,82</td><td class="num">8,56</td><td class="num">+92 %</td><td class="num">7,95</td><td class="num">25,9</td><td class="num">0,59</td><td class="num">295</td></tr><tr><td>В4</td><td><code>среднее</code></td><td class="num">4,31</td><td class="num">3,99</td><td class="num">−6 %</td><td class="num">3,87</td><td class="num">14,7</td><td class="num">0,53</td><td class="num">302</td></tr><tr><td>В4</td><td><code>медиана</code></td><td class="num">4,41</td><td class="num">4,08</td><td class="num">−4 %</td><td class="num">3,95</td><td class="num">16,0</td><td class="num">0,52</td><td class="num">302</td></tr><tr><td>В4</td><td><code>по SNR</code></td><td class="num">4,31</td><td class="num">3,99</td><td class="num">−6 %</td><td class="num">3,87</td><td class="num">14,7</td><td class="num">0,53</td><td class="num">302</td></tr></tbody></table>
+
+<h3>Три вывода по шагам</h3>
+<ol>
+<li><strong>Точка отметки решает больше всех.</strong> Разница между
+<code>midpoint</code> и <code>peak</code> — почти трёхкратная, при
+одинаковых остальных настройках.</li>
+<li><strong>Интерполяция важнее частоты.</strong> 44 Гц без уточнения момента
+дают 8,82 мс, с параболой —
+4,39. Шаг 44 Гц — это 23 мс; без уточнения
+ошибка больше самого шага.</li>
+<li><strong>Каналы почти не влияют на точность.</strong>
+4,31 против 4,59 у базового, но пропуски
+не снижают: 14,7 против 14,5.</li>
+</ol>
+
+<h3>Важно: midpoint и mean — это разные оси, их нельзя сравнивать напрямую</h3>
+<p>В таблицах <code>midpoint</code> и <code>mean</code> стоят рядом, но это
+параметры из <strong>разных блоков</strong>:</p>
+<ul>
+<li><code>midpoint</code> — значение параметра <em>точки отметки</em> (блок В1).
+Отвечает на вопрос «в каком месте волны ставить метку».</li>
+<li><code>mean</code> — значение параметра <em>канала</em> (блок В4).
+Отвечает на вопрос «как объединить три оптических канала».</li>
+</ul>
+<p>Поэтому <code>B1 midpoint</code> и <code>B4 mean</code> — это не два
+варианта одного выбора. Это два разных эксперимента: в первом взята
+середина фронта при базовом канале <code>best</code>, во втором — базовый
+<code>maxd</code> при усреднении каналов. Сравнивать их MAE напрямую
+бессмысленно: они отличаются от базового каждый по своей оси.</p>
+<p>Корректное сравнение — только внутри блока: <code>midpoint</code> против
+<code>peak</code>, <code>onset</code>, <code>maxd</code>; а <code>mean</code>
+против <code>median</code>, <code>snr</code>, <code>best</code>.
+Именно поэтому в разделе 7 есть отдельная сетка: она показывает, что
+происходит, когда параметры двух блоков меняются вместе.</p>
+
+<h3>Что было бы, если объединить лучшее из двух блоков</h3>
+<p>Этот вопрос законный, но в прогоне на него ответа нет: варианта
+«<code>midpoint</code> + <code>mean</code>» не считали. По правилу «один шаг
+за раз» его и не должно быть в этом сравнении. Если нужно — это отдельный
+прогон из одного варианта, около 15 минут; тогда появятся числа, а не
+предположения.</p>
+<!-- page -->
+<h2>7. Сетка «точка × полоса»</h2>
+<p>План разрешает менять точку отметки и полосу только вместе: они влияют
+друг на друга, и проверка по одному шагу этого не видит. В сетке
+интерполяция намеренно выключена, чтобы изолировать эффект точки и полосы.
+Всего 16 сочетаний.</p>
+
+<p>Источник: <code>results/task1/grid_b1_b2_summary.csv</code>,
+генератор — <code>analysis/task1/grid.py</code>.</p>
+
+<table><thead><tr><th>Точка</th><th class="num">0,5–8 Гц</th><th class="num">0,5–4 Гц</th><th class="num">0,3–8 Гц</th><th class="num">0,3–4 Гц</th></tr></thead><tbody><tr><td>середина</td><td class="num">3,71</td><td class="num">3,71</td><td class="num">3,78</td><td class="num">3,74</td></tr><tr><td>макс. производной</td><td class="num">4,97</td><td class="num">4,08</td><td class="num">4,97</td><td class="num">4,12</td></tr><tr><td>начало</td><td class="num">5,14</td><td class="num">5,53</td><td class="num">5,42</td><td class="num">5,83</td></tr><tr><td>вершина</td><td class="num">8,71</td><td class="num">5,67</td><td class="num">8,95</td><td class="num">5,93</td></tr></tbody></table>
+
+<h3>Полоса помогает не всем точкам одинаково</h3>
+<p>Сужение полосы с 0,5–8 до 0,5–4 Гц почти не меняет
+<code>midpoint</code> (−0 %),
+зато заметно улучшает <code>maxd</code>
+(−18 %) и <code>peak</code>
+(−35 %). Причина та же:
+<code>midpoint</code> стоит на крутом фронте, и лишние высокие частоты ему
+не мешают. Для экстремумов полоса решает, потому что там сигнал плоский.</p>
+<p>Практический вывод: настраивать полосу отдельно от точки отметки нельзя —
+выигрыш одного шага зависит от другого.</p>
+<!-- page -->
+<h2>8. Что даёт интерполяция</h2>
+<p>Отдельный прогон при 175 Гц, полоса 0,5–4 Гц: две точки отметки
+и четыре способа уточнения момента. Шаг между отсчётами при 175 Гц —
+около 5,7 мс, и без уточнения момент удара округляется до целого отсчёта.</p>
+
+<table><thead><tr><th>Вариант</th><th class="num">MAE, мс</th><th class="num">σ, мс</th><th class="num">Пропуски</th><th class="num">Окон</th></tr></thead><tbody><tr><td><code>midpoint|parabola</code></td><td class="num">3,13</td><td class="num">2,61</td><td class="num">10,8</td><td class="num">300</td></tr><tr><td><code>midpoint|spline</code></td><td class="num">3,13</td><td class="num">2,61</td><td class="num">10,8</td><td class="num">300</td></tr><tr><td><code>midpoint|upsample</code></td><td class="num">3,14</td><td class="num">2,62</td><td class="num">10,8</td><td class="num">300</td></tr><tr><td><code>maxd|parabola</code></td><td class="num">3,62</td><td class="num">3,24</td><td class="num">11,0</td><td class="num">300</td></tr><tr><td><code>maxd|spline</code></td><td class="num">3,62</td><td class="num">3,24</td><td class="num">11,0</td><td class="num">300</td></tr><tr><td><code>maxd|upsample</code></td><td class="num">3,67</td><td class="num">3,27</td><td class="num">11,0</td><td class="num">300</td></tr><tr><td><code>midpoint|none</code></td><td class="num">3,71</td><td class="num">3,18</td><td class="num">10,8</td><td class="num">300</td></tr><tr><td><code>maxd|none</code></td><td class="num">4,08</td><td class="num">3,62</td><td class="num">11,0</td><td class="num">300</td></tr></tbody></table>
+
+<p>Парабола и сплайн дают почти одинаковый результат, «раздувание» (upsample)
+чуть хуже. Без уточнения момент округляется к ближайшему отсчёту, и ошибка
+растёт до шага записи.</p>
+
+<h3>Что это значит</h3>
+<p>При 175 Гц один отсчёт — это 5,7 мс. Если не уточнять момент между
+отсчётами, ошибка отметки не может быть меньше половины шага, то есть
+около 2,9 мс, даже при идеальном сигнале. Парабола по трём соседним
+отсчётам восстанавливает положение максимума с точностью лучше шага.</p>
+<p>Отсюда практический вывод: частоту можно снижать, но только вместе
+с интерполяцией. При 44 Гц шаг уже 23 мс, и без уточнения ошибка больше
+самого шага — это видно в строке <code>44 Гц без параболы</code>
+в разделе 6.</p>
+<!-- page -->
+<h2>9. Сравнение на общих окнах</h2>
+<p>Окно попадает в сводку, только если внутри него не слишком много
+потерянных ударов. Значит вариант, который теряет больше ударов, теряет
+и окна — и его средняя ошибка считается по более лёгкому набору.</p>
+<p>Чтобы это убрать, варианты сравниваются на <strong>общих</strong> окнах:
+только те окна, которые прошли у всех 13 вариантов сразу.</p>
+<p>Источник: <code>results/task1/windows_common_summary.csv</code>,
+генератор — <code>analysis/task1/common_windows.py</code>. Общих окон:
+270.</p>
+
+<table><thead><tr><th>Вариант</th><th class="num">ЧСС</th><th class="num">RMSSD</th><th class="num">SDNN</th><th class="num">HF</th><th class="num">Общих окон</th></tr></thead><tbody><tr><td><code>B1 midpoint</code></td><td class="num">0,00</td><td class="num">−3,35</td><td class="num">−2,07</td><td class="num">−95,4</td><td class="num">270</td></tr><tr><td><code>B1 onset</code></td><td class="num">0,00</td><td class="num">−3,96</td><td class="num">−2,24</td><td class="num">−113,2</td><td class="num">270</td></tr><tr><td><code>B1 peak</code></td><td class="num">0,00</td><td class="num">−0,08</td><td class="num">−0,25</td><td class="num">26,1</td><td class="num">270</td></tr><tr><td><code>B2 0.3-4</code></td><td class="num">0,00</td><td class="num">−3,97</td><td class="num">−2,33</td><td class="num">−109,8</td><td class="num">270</td></tr><tr><td><code>B2 0.3-8</code></td><td class="num">0,00</td><td class="num">−4,93</td><td class="num">−2,78</td><td class="num">−131,0</td><td class="num">270</td></tr><tr><td><code>B2 0.5-4</code></td><td class="num">0,00</td><td class="num">−3,77</td><td class="num">−2,26</td><td class="num">−107,9</td><td class="num">270</td></tr><tr><td><code>B3 25 parabola</code></td><td class="num">0,00</td><td class="num">−4,34</td><td class="num">−2,53</td><td class="num">−119,6</td><td class="num">270</td></tr><tr><td><code>B3 44 none</code></td><td class="num">0,00</td><td class="num">−7,24</td><td class="num">−3,56</td><td class="num">−152,0</td><td class="num">270</td></tr><tr><td><code>B3 44 parabola</code></td><td class="num">0,00</td><td class="num">−4,60</td><td class="num">−2,65</td><td class="num">−126,2</td><td class="num">270</td></tr><tr><td><code>B4 mean</code></td><td class="num">0,00</td><td class="num">−4,66</td><td class="num">−2,70</td><td class="num">−128,8</td><td class="num">270</td></tr><tr><td><code>B4 median</code></td><td class="num">0,00</td><td class="num">−4,72</td><td class="num">−2,72</td><td class="num">−129,2</td><td class="num">270</td></tr><tr><td><code>B4 snr</code></td><td class="num">0,00</td><td class="num">−4,66</td><td class="num">−2,70</td><td class="num">−128,8</td><td class="num">270</td></tr><tr><td><code>v0 (базовый из v0.yaml)</code></td><td class="num">0,00</td><td class="num">−4,80</td><td class="num">−2,74</td><td class="num">−129,8</td><td class="num">270</td></tr></tbody></table>
+
+<h3>Важный компромисс</h3>
+<p>На общих окнах по RMSSD лучше не <code>midpoint</code>, а
+<code>peak</code>: −0,08 против
+−3,35 мс. Но это не точность.
+У <code>peak</code> ошибка меняет знак от ночи к ночи, а по интервалам он
+втрое хуже. Одна средняя обманывает — важна стабильность.</p>
+<!-- page -->
+<h2>10. Разброс между участниками</h2>
+<p>Источник: <code>results/task1/participants_summary.csv</code>,
+генератор — <code>analysis/task1/participants.py</code>. Все значения —
+медианы по ночам участника, кроме разброса.</p>
+
+<h3>По участникам</h3>
+<table><thead><tr><th>Участник</th><th class="num">Ночей</th><th class="num">MAE, мс</th><th class="num">IQR MAE</th><th class="num">σ, мс</th><th class="num">Пропуски</th><th class="num">Маска</th><th class="num">Окон</th></tr></thead><tbody><tr><td>p1</td><td class="num">5</td><td class="num">2,71</td><td class="num">0,31</td><td class="num">2,32</td><td class="num">0,1</td><td class="num">43,9 %</td><td class="num">84</td></tr><tr><td>p2</td><td class="num">6</td><td class="num">3,10</td><td class="num">0,20</td><td class="num">2,48</td><td class="num">0,1</td><td class="num">55,3 %</td><td class="num">123</td></tr><tr><td>p3</td><td class="num">3</td><td class="num">3,40</td><td class="num">0,42</td><td class="num">2,98</td><td class="num">2,5</td><td class="num">6,7 %</td><td class="num">4</td></tr><tr><td>p4</td><td class="num">3</td><td class="num">3,84</td><td class="num">1,08</td><td class="num">3,28</td><td class="num">0,0</td><td class="num">66,0 %</td><td class="num">89</td></tr></tbody></table>
+
+<h3>Между людьми против разброса внутри человека</h3>
+<table><thead><tr><th>Метрика</th><th class="num">Между людьми</th><th class="num">Внутри человека</th><th class="num">Отношение</th></tr></thead><tbody><tr><td>MAE, мс</td><td class="num">3,23</td><td class="num">0,51</td><td class="num">6,3×</td></tr><tr><td>σ, мс</td><td class="num">2,27</td><td class="num">0,71</td><td class="num">3,2×</td></tr><tr><td>Пропуски</td><td class="num">2,49</td><td class="num">0,53</td><td class="num">4,7×</td></tr></tbody></table>
+<p>Отношение больше 1 значит: различия между людьми больше, чем разброс
+ночь к ночи у одного. Здесь оно от 3 до 6 — то есть
+<strong>выбор человека влияет на результат сильнее, чем выбор варианта</strong>.
+Средние по всем ночам смешивают людей, и разницу вариантов меньше этого
+разброса нельзя считать доказанной.</p>
+
+<h3>Переносится ли выигрыш на отложенного участника</h3>
+<table><thead><tr><th>Участник</th><th class="num">Ночей</th><th class="num">Лучший, мс</th><th class="num">Базовый, мс</th><th class="num">Выигрыш, мс</th><th class="num">Выигрыш, %</th><th class="num">Побед</th></tr></thead><tbody><tr><td>p1</td><td class="num">5</td><td class="num">2,71</td><td class="num">3,78</td><td class="num">1,07</td><td class="num">28,4 %</td><td class="num">5 из 5</td></tr><tr><td>p2</td><td class="num">6</td><td class="num">3,10</td><td class="num">4,07</td><td class="num">0,97</td><td class="num">23,9 %</td><td class="num">6 из 6</td></tr><tr><td>p3</td><td class="num">3</td><td class="num">3,40</td><td class="num">4,66</td><td class="num">1,26</td><td class="num">27,0 %</td><td class="num">3 из 3</td></tr><tr><td>p4</td><td class="num">3</td><td class="num">3,84</td><td class="num">7,01</td><td class="num">3,17</td><td class="num">45,3 %</td><td class="num">3 из 3</td></tr></tbody></table>
+<p><code>p4</code> не участвовал в выборе конвейера: он появился позже.
+Выигрыш на нём даже больше, чем на остальных — значит метод переносится,
+а не подогнан под конкретных людей.</p>
+
+<h3>Случай p3: мало данных</h3>
+<p>У <code>p3</code> маска занимает 6,7 %
+ночи и всего 4 полных окна
+за три ночи. Причина не в канале: спектральное качество каналов у неё
+нормальное. Проблема в форме волны — только около 18 % окон проходят порог
+сходства ударов против 77–78 % у остальных. Её метрики статистически слабы.</p>
+<!-- page -->
+<h2>11. Ограничения и что мы не утверждаем</h2>
+<ul>
+<li><strong>Людей всего четверо.</strong> Разброс между ними оценён грубо.
+Проверка на отложенном участнике есть, но это один человек.</li>
+<li><strong>Ночи неравномерные:</strong> 5, 6, 3 и 3. Средние по ночам
+и средние по людям дают разные числа.</li>
+<li><strong>У p3 мало данных</strong> — четыре окна за три ночи. Её вклад
+в средние минимален, но она входит наравне с остальными.</li>
+<li><strong>Не проверяли на фазах сна.</strong> Задача 2 — отдельная работа.</li>
+<li><strong>Часть ошибки физиологическая.</strong> Даже идеальный детектор
+не дал бы нуля: интервалы RR и PP различаются принципиально.</li>
+<li><strong>Экстрасистолы определяются эвристикой</strong> — двумя
+признаками (короткий RR и компенсаторная пауза), а не разметкой.</li>
+<li><strong>HF шумный на пятиминутных окнах.</strong> Годится для сравнения
+вариантов, не для абсолютных выводов.</li>
+</ul>
+
+<h3>Про центр тяжести пропусков</h3>
+<p>Средние пропуски у базового варианта —
+14,5 на 1000,
+а медиана — 0,38.
+Разница огромная, и вот почему: почти все пропуски даёт одна ночь
+<code>p3_n01</code>, где было 192,3
+на 1000. Без неё среднее —
+3,4.
+Поэтому в отчётах рядом со средним всегда стоит медиана.</p>
+<!-- page --><h2>12. Как воспроизвести</h2>
+<p>Все числа отчёта считаются из перечисленных файлов. Каждый файл — результат
+конкретного прогона, а не ручная таблица.</p>
+
+<table><thead><tr><th>Файл</th><th class="num">Строк</th><th>Отпечаток</th></tr></thead><tbody><tr><td><code>nights_summary.csv</code></td><td class="num">221</td><td>md5 ba3a84cadf75</td></tr><tr><td><code>variants_summary.csv</code></td><td class="num">52</td><td>md5 987261695259</td></tr><tr><td><code>participants_summary.csv</code></td><td class="num">11</td><td>md5 6066edb32b16</td></tr><tr><td><code>slopes_summary.csv</code></td><td class="num">68</td><td>md5 7947d3d85215</td></tr><tr><td><code>windows_common_summary.csv</code></td><td class="num">52</td><td>md5 227832c4a4a6</td></tr><tr><td><code>grid_b1_b2_summary.csv</code></td><td class="num">16</td><td>md5 c17420116733</td></tr><tr><td><code>interp_summary.csv</code></td><td class="num">8</td><td>md5 e454f75586ba</td></tr></tbody></table>
+
+<h3>Команды по порядку</h3>
+<pre><code>.tools/uv run python -m analysis.task1.sweep --variants
+.tools/uv run python -m analysis.task1.grid --b1-b2
+.tools/uv run python -m analysis.task1.grid --interp
+.tools/uv run python -m analysis.task1.slopes
+.tools/uv run python -m analysis.task1.participants
+.tools/uv run python -m analysis.task1.common_windows
+.tools/uv run python -m analysis.task1.full_report</code></pre>
+<p>Первый прогон занимает около часа: 17 ночей × 13 вариантов. Остальные
+переиспользуют подготовленные ночи и идут быстрее. Тесты:
+<code>.tools/uv run pytest analysis -q</code>.</p>
+
+<h3>Что где лежит в коде</h3>
+<table><thead><tr><th>Модуль</th><th>Что делает</th></tr></thead><tbody><tr><td><code>common/ppg/reference_core.py</code></td><td>фильтр ФПГ, поиск волн, четыре точки отметки</td></tr><tr><td><code>task1/cache.py</code></td><td>подготовка ночи один раз для всех вариантов</td></tr><tr><td><code>task1/mask/build_mask.py</code></td><td>маска задачи 1 по секундам</td></tr><tr><td><code>common/pairs/match.py</code></td><td>пары «R-зубец — удар ФПГ» с плавающей задержкой</td></tr><tr><td><code>task1/metrics/beats/metrics.py</code></td><td>MAE, σ, пропуски, F1 по ударам</td></tr><tr><td><code>task1/metrics/windows/metrics.py</code></td><td>окна: ЧСС, RMSSD, SDNN, HF</td></tr><tr><td><code>task1/sweep.py</code></td><td>прогон всех ночей и сравнение вариантов</td></tr><tr><td><code>task1/slopes.py</code></td><td>наклон сигнала в точке отметки</td></tr><tr><td><code>task1/common_windows.py</code></td><td>сравнение на общих окнах</td></tr><tr><td><code>task1/participants.py</code></td><td>разброс между людьми и holdout</td></tr><tr><td><code>task1/full_report.py</code></td><td>этот отчёт</td></tr></tbody></table><!-- page --><h2>13. Все пороги прогона</h2>
+<p>Ни одного значения в коде нет: всё в <code>analysis/config/v0.yaml</code>.
+Если поля нет, код падает с ошибкой, а не подставляет дефолт. Поэтому числа
+в отчёте всегда можно сопоставить с настройками.</p>
+
+<table><thead><tr><th>Раздел</th><th>Параметр</th><th class="num">Значение</th><th>Зачем</th></tr></thead><tbody><tr><td><code>ppg</code></td><td>channels</td><td class="num"><code>best</code></td><td>какой канал ФПГ брать</td></tr><tr><td><code>ppg</code></td><td>band_hz</td><td class="num">0,5–8 Гц</td><td>полоса фильтра ФПГ</td></tr><tr><td><code>ppg</code></td><td>fiducial</td><td class="num"><code>maxd</code></td><td>где отмечать момент удара</td></tr><tr><td><code>ppg</code></td><td>rate_hz</td><td class="num">175 Гц</td><td>частота обработки</td></tr><tr><td><code>ppg</code></td><td>interpolation</td><td class="num"><code>parabola</code></td><td>уточнение между отсчётами</td></tr><tr><td><code>ppg</code></td><td>detector_refractory_s</td><td class="num">0,55 с</td><td>пауза после найденного удара</td></tr><tr><td><code>ppg</code></td><td>beat_similarity_min</td><td class="num">0,9</td><td>порог сходства формы удара с шаблоном</td></tr><tr><td><code>pairs</code></td><td>window_ms</td><td class="num">150 мс</td><td>окно поиска пары вокруг ожидаемой задержки</td></tr><tr><td><code>pairs</code></td><td>pat_median_window</td><td class="num">300 с</td><td>длина скользящей медианы PAT</td></tr><tr><td><code>pairs</code></td><td>initial_pat_window_ms</td><td class="num">600 мс</td><td>окно первичной оценки PAT</td></tr><tr><td><code>mask</code></td><td>ectopic_margin_beats</td><td class="num">2</td><td>сколько ударов вырезать у экстрасистолы</td></tr><tr><td><code>mask</code></td><td>short_rr_factor</td><td class="num">0,8</td><td>доля медианы для «короткого» RR</td></tr><tr><td><code>mask</code></td><td>pause_rr_factor</td><td class="num">1,2</td><td>доля медианы для компенсаторной паузы</td></tr><tr><td><code>windows</code></td><td>hrv_window_min</td><td class="num">5 мин</td><td>длина окна ВСР</td></tr><tr><td><code>windows</code></td><td>merge_gap_s</td><td class="num">10 с</td><td>склейка коротких разрывов маски</td></tr><tr><td><code>windows</code></td><td>max_removed_beats_share</td><td class="num">0,1</td><td>доля ударов окна, допустимая вне маски</td></tr><tr><td><code>ecg</code></td><td>detector_agreement_ms</td><td class="num">20 мс</td><td>согласие двух детекторов ЭКГ</td></tr><tr><td><code>marking</code></td><td>motion_threshold_deg_s</td><td class="num">15 °/с</td><td>порог движения руки</td></tr><tr><td><code>marking</code></td><td>guard_band_s</td><td class="num">10 с</td><td>запас вокруг движения</td></tr></tbody></table>
+
+<h3>Что проверить первым, если числа не сходятся</h3>
+<ol>
+<li>Совпадает ли число ночей: <code>nunique</code> по <code>night</code>
+в <code>nights_summary.csv</code> — должно быть 17.</li>
+<li>Совпадает ли число вариантов: <code>nunique</code> по
+<code>variant_name</code> — должно быть 13.</li>
+<li>Совпадает ли md5 файлов из раздела 12 — если нет, прогон другой.</li>
+<li>Совпадает ли <code>variant</code> в <code>v0.yaml</code> с базовым
+вариантом в таблице — если конфиг меняли после прогона, числа не пересчитаются
+сами.</li>
+<li>Проверьте, что смотрите на средние <em>внутри маски</em>: метрики вне маски
+в отчёт не входят.</li>
+</ol><!-- page --><h2>14. Что осталось за рамками</h2>
+<h3>Чего этот прогон не проверял</h3>
+<ul>
+<li><strong>Фазы сна.</strong> Задача 1 про интервалы на спокойных участках.
+Как конвейер поведёт себя на стадировании, станет ясно в задаче 2.</li>
+<li><strong>Больше людей.</strong> Сейчас четверо. Для оценки разброса между
+людьми этого мало: доверительные интервалы на такой выборке широкие.</li>
+<li><strong>Другие устройства.</strong> Всё посчитано на Verity и H10. Перенос
+на Empatica E4 (DREAMT) не проверялся.</li>
+<li><strong>Экстрасистолы.</strong> Определяются эвристикой, а не разметкой
+кардиолога. Если появится разметка, пороги стоит перепроверить.</li>
+</ul>
+
+<h3>Итог одной фразой</h3>
+<p>Точка отметки удара важнее остальных шагов обработки: она даёт разницу
+в разы, тогда как остальные — проценты. <code>midpoint</code> выигрывает
+на всех ночах прогона и переносится на человека, которого не было при выборе.
+Остальное — шум на фоне разброса между людьми.</p>
+
+<h3>Как ссылаться на эти числа</h3>
+<p>Если нужно сослаться в статье или отчёте, указывайте три вещи: версию
+конфига, число ночей и число окон. Например: «<em>v0, 17 ночей,
+300 окон, вариант midpoint</em>». Этого достаточно, чтобы повторить расчёт
+и получить те же значения.</p>
+<p>Числа меняются, если меняется один из трёх параметров: состав ночей
+в <code>nights.yaml</code>, настройки в <code>v0.yaml</code> или код метрик
+в <code>analysis/task1/metrics/</code>. Поэтому в каждом сохранённом файле
+результатов эти три вещи зафиксированы: ночи — строками, конфиг — полями
+<code>variant_*</code>, версия кода — датой прогона.</p><p class="foot">Отчёт собран генератором <code>python -m analysis.task1.full_report</code>. Числа берутся из <code>results/task1/*.csv</code>; руками не правятся.</p></body></html>
