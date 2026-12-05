@@ -43,3 +43,39 @@ nights:                                              # список ночей; 
     person: p2
     role: pilot
     recordings: ["11.11.2026"]
+  # p3 — участник 3
+  - night: p3_n01
+    person: p3
+    role: selection
+    recordings: ["30.11.2026"]
+  - night: p3_n02
+    person: p3
+    role: selection
+    recordings: ["01.12.2026"]
+  - night: p3_n03
+    person: p3
+    role: selection
+    recordings: ["02.12.2026"]
+  # p4 — отложенный участник: на его ночах проверяют выбор, сделанный на p1–p2
+  - night: p4_n01
+    person: p4
+    role: confirmation
+    recordings: ["15.11.2026"]
+  - night: p4_n02
+    person: p4
+    role: confirmation
+    recordings: ["18.11.2026"]
+  - night: p4_n03
+    person: p4
+    role: confirmation
+    recordings: ["19.11.2026"]
+
+# Исключённые записи. Лежат в polar/data/Recordings, но в nights.yaml их нет
+# намеренно: иначе прогон упадёт или добавит ночь, которую нельзя сравнивать.
+#
+#   20.11.2026 — браслет: часы сбиваются 223 раза по 254 с, acc/gyro расходятся
+#                по эпохам (223 против 14). load_stream падает:
+#                «откатов часов у потока 14, а у опорного — 223».
+#   29.11.2026 — запись только с Verity, без H10: эталона ЭКГ нет.
+#   16.11.2026 — побайтовый дубликат 15.11.2026.zip (совпал md5 ppg-файла),
+#                на диск не распаковывался.
