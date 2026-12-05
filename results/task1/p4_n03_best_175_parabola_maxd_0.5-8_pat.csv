@@ -1,0 +1,2 @@
+night,channel,rate_hz,interpolation,band_hz,fiducial,pat_median_ms,pat_iqr_ms,pat_count,mask_share
+p4_n03,best,175,parabola,"[0.5, 8]",maxd,339.395909,29.609444999999994,18081,0.6913383948801527
