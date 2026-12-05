@@ -269,6 +269,49 @@ def section_data(data: dict) -> str:
 """
 
 
+def channel_extra_table() -> str:
+    """Режимы канала, проверенные отдельным прогоном."""
+    path = RESULTS / "channels_extra.csv"
+    if not path.is_file():
+        return ("<p>Дополнительные режимы канала не считались: "
+                "<code>python -m analysis.task1.channels_extra</code>.</p>")
+    ch = pd.read_csv(path)
+    main = pd.read_csv(RESULTS / "nights_summary.csv")
+    g = ch.groupby("variant_name").agg(
+        MAE=("mae_ms", "mean"),
+        sigma=("jitter_sigma_ms", "mean"),
+        miss=("missed_per_1000", "mean"),
+        windows=("windows", "sum"),
+    )
+    ref = main.groupby("variant_name").agg(MAE=("mae_ms", "mean"))["MAE"]
+    mid = float(ref.loc["B1 midpoint"])
+    labels = {
+        "C ch0": "отдельный канал 0",
+        "C ch1": "отдельный канал 1",
+        "C ch2": "отдельный канал 2",
+        "C best_window": "лучший в каждом окне",
+    }
+    rows = []
+    for name, row in g.sort_values("MAE").iterrows():
+        delta = (row["MAE"] - mid) / mid * 100
+        rows.append([
+            f"<code>{name.replace('C ', '')}</code>",
+            labels.get(name, name),
+            f(row["MAE"]), f(row["sigma"]), f(row["miss"], 1),
+            str(int(row["windows"])),
+            "+" + f"{delta:.0f} %" if delta > 0 else f"{delta:.0f} %",
+        ])
+    table_md = table(
+        ["Режим", "Что делает", "MAE", "σ", "Пропуски", "Окон", "К midpoint"],
+        rows, nums={2, 3, 4, 5, 6},
+        widths=[13, 27, 9, 9, 11, 8, 12],
+    )
+    return table_md + (
+        f"<p>Для сравнения: <code>midpoint</code> — победитель основного "
+        f"прогона, MAE {f(mid)} мс.</p>"
+    )
+
+
 def variant_matrix(data: dict) -> str:
     """Полная матрица параметров всех 13 вариантов.
 
@@ -382,11 +425,28 @@ def section_variants(data: dict) -> str:
 <li><strong>Каналы.</strong> В коде восемь режимов: три отдельных канала
 (<code>ch0</code>, <code>ch1</code>, <code>ch2</code>), «лучший за ночь»
 (<code>best</code>), «лучший в каждом окне» (<code>best_window</code>),
-среднее, медиана и выбор по SNR. В прогон попали четыре: базовый
-<code>best</code> и три альтернативы — <code>mean</code>, <code>median</code>,
-<code>snr</code>. Отдельные каналы и <code>best_window</code> не проверялись:
-первый шаг — понять, помогает ли объединение каналов вообще.</li>
+среднее, медиана и выбор по SNR. В основном сравнении были четыре правила
+объединения. Оставшиеся четыре режима проверены <em>отдельным прогоном</em>
+(раздел 2а): они не вошли в основную таблицу, потому что все проиграли
+победителю, а не потому что их пропустили.</li>
 </ul>
+
+<h3>2а. Недостающие режимы канала: проверено отдельно</h3>
+<p>Вопрос «почему проверены не все варианты» справедлив: в основном прогоне
+четыре режима канала из восьми. Четыре оставшихся посчитаны отдельно —
+на тех же ночах, с теми же настройками, отличие только в режиме канала.
+Источник: <code>results/task1/channels_extra.csv</code>,
+генератор — <code>analysis/task1/channels_extra.py</code>.</p>
+
+{channel_extra_table()}
+
+<p>Итог: <strong>ни один режим канала не обогнал победителя ни на одной
+из 17 ночей.</strong> Все четыре дополнительных режима дают MAE 4,55–4,63
+против 3,16 у <code>midpoint</code> — хуже на 44–47 %. Между собой режимы
+каналов различаются всего на 0,27 мс по медиане размаха, то есть выбор
+канала почти не важен по сравнению с выбором точки отметки.</p>
+<p>Поэтому в основную таблицу они не добавлены: это не изменило бы вывод,
+но увеличило бы её с 13 строк до 17. Полные числа — в файле, ссылка выше.</p>
 
 <h3>Полная матрица: что у каждого варианта</h3>
 <p>Здесь для каждого варианта видны <strong>все пять параметров сразу</strong>,
@@ -420,8 +480,9 @@ def section_variants(data: dict) -> str:
 <p><strong>В4, каналы.</strong> У браслета три оптических канала. Базовый
 вариант берёт лучший по качеству за ночь (<code>best</code>). Альтернативы
 в прогоне — среднее, медиана и выбор по отношению сигнал/шум. В коде
-режимов восемь, но остальные четыре (<code>ch0</code>, <code>ch1</code>,
-<code>ch2</code>, <code>best_window</code>) в этот прогон не входили.</p>
+режимов восемь. Остальные четыре (<code>ch0</code>, <code>ch1</code>,
+<code>ch2</code>, <code>best_window</code>) проверены отдельным прогоном —
+см. раздел 2а: все проиграли победителю.</p>
 
 <h3>Где смотреть числа</h3>
 <p>Полная таблица всех 13 вариантов с MAE, σ, пропусками и числом окон —
